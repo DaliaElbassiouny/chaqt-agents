@@ -1,0 +1,67 @@
+# CHAQT Agents stack — isolated from the existing n8n stack.
+# Different project name, different bridge network, no shared volumes.
+name: chaqt-agents
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: chaqt-agents-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d:ro
+    networks:
+      - internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  scheduler:
+    build: .
+    container_name: chaqt-agents-scheduler
+    restart: unless-stopped
+    command: ["python", "-m", "scheduler.main"]
+    env_file: .env
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - internal
+    volumes:
+      - ./data/logs:/app/data/logs
+
+  dashboard:
+    build: .
+    container_name: chaqt-agents-dashboard
+    restart: unless-stopped
+    command: ["uvicorn", "dashboard.app:app", "--host", "0.0.0.0", "--port", "8080"]
+    env_file: .env
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - internal
+    # Bind to loopback only; Caddy on the host will reverse-proxy over HTTPS
+    ports:
+      - "127.0.0.1:8081:8080"
+
+networks:
+  internal:
+    name: chaqt-agents_internal
+    driver: bridge
+
+volumes:
+  pgdata:
+    name: chaqt-agents_pgdata

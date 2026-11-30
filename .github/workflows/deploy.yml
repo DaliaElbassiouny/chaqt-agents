@@ -1,0 +1,96 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+concurrency:
+  group: deploy-main
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up SSH agent
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+
+      - name: Trust the server host key
+        run: |
+          mkdir -p ~/.ssh
+          ssh-keyscan -t ed25519,rsa -H "${{ secrets.SSH_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Sync repo to server
+        run: |
+          # First-time clone (no-op if already cloned); then force-sync to current HEAD.
+          ssh -o StrictHostKeyChecking=yes "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" bash -s <<'EOF'
+          set -euo pipefail
+          cd /opt/chaqt-agents
+
+          if [ ! -d .git ]; then
+            # Initialize bare repo contents for the first time
+            git init -q -b main
+            git remote add origin https://github.com/${{ github.repository }}.git || true
+          fi
+
+          # Actions provides a short-lived GITHUB_TOKEN; we do the fetch over HTTPS
+          # with it. That saves us from storing a long-lived PAT on the server.
+          git -c credential.helper= \
+              -c http.extraheader="AUTHORIZATION: bearer ${{ secrets.GITHUB_TOKEN }}" \
+              fetch --depth=1 origin main
+
+          git reset --hard FETCH_HEAD
+          EOF
+
+      - name: Write .env on server (from repo secrets)
+        run: |
+          # Build a .env locally then scp it. This way secrets never pass via logs.
+          cat > .env.deploy <<EOF
+          CLAUDE_API_KEY=${{ secrets.CLAUDE_API_KEY }}
+          CLAUDE_MODEL_STRATEGIC=claude-opus-4-20250514
+          CLAUDE_MODEL_EXECUTION=claude-sonnet-4-5-20250929
+
+          CHAQT_API_BASE=https://api.chaqt.com
+          CHAQT_ADMIN_EMAIL=${{ secrets.CHAQT_ADMIN_EMAIL }}
+          CHAQT_ADMIN_PASSWORD=${{ secrets.CHAQT_ADMIN_PASSWORD }}
+
+          POSTHOG_API_BASE=https://eu.posthog.com
+          POSTHOG_PROJECT_ID=${{ secrets.POSTHOG_PROJECT_ID }}
+          POSTHOG_API_KEY=${{ secrets.POSTHOG_API_KEY }}
+
+          RESEND_API_KEY=${{ secrets.RESEND_API_KEY }}
+          RESEND_FROM=hello@mail.chaqt.com
+
+          POSTGRES_DB=chaqt_agents
+          POSTGRES_USER=chaqt_agents
+          POSTGRES_PASSWORD=${{ secrets.POSTGRES_PASSWORD }}
+
+          WHATSAPP_DALIA_NUMBER=${{ secrets.WHATSAPP_DALIA_NUMBER }}
+          WHATSAPP_AHMED_NUMBER=${{ secrets.WHATSAPP_AHMED_NUMBER }}
+
+          DASHBOARD_BASIC_AUTH_USER=dalia
+          DASHBOARD_BASIC_AUTH_PASS=${{ secrets.DASHBOARD_BASIC_AUTH_PASS }}
+
+          LOG_LEVEL=INFO
+          TZ=UTC
+          EOF
+          scp -o StrictHostKeyChecking=yes .env.deploy \
+              "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:/opt/chaqt-agents/.env"
+          rm -f .env.deploy
+
+      - name: Build & roll stack
+        run: |
+          ssh -o StrictHostKeyChecking=yes "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" bash -s <<'EOF'
+          set -euo pipefail
+          cd /opt/chaqt-agents
+          chmod 600 .env
+          docker compose pull || true
+          docker compose up -d --build --remove-orphans
+          docker compose ps
+          EOF
