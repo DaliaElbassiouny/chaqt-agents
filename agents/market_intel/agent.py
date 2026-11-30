@@ -103,7 +103,7 @@ def _extract_text(html: str) -> str:
     lines = [ln for ln in text.splitlines() if ln.strip()]
     text = "\n".join(lines)
     # Cap per page so one agent doesn't blow the context budget.
-    return text[:12000]
+    return text[:6000]
 
 
 def _load_competitors() -> list[dict[str, Any]]:
@@ -148,6 +148,7 @@ class MarketIntelAgent(Agent):
 
         user_msg = "\n".join(payload_parts)
 
+        # Sonnet for quality — competitor diffing is subtle, Haiku misses nuance.
         result = claude_client.call(
             model=get_config().claude_model_execution,
             system=SYSTEM_PROMPT,

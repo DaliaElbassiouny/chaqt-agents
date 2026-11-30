@@ -18,6 +18,10 @@ class Config(BaseModel):
     claude_api_key: str
     claude_model_strategic: str
     claude_model_execution: str
+    claude_model_light: str
+
+    # Scheduler
+    scheduler_cron_enabled: bool
 
     # CHAQT
     chaqt_api_base: str
@@ -58,6 +62,9 @@ def get_config() -> Config:
         claude_api_key=_env("CLAUDE_API_KEY", required=True),
         claude_model_strategic=_env("CLAUDE_MODEL_STRATEGIC", "claude-opus-4-20250514"),
         claude_model_execution=_env("CLAUDE_MODEL_EXECUTION", "claude-sonnet-4-5-20250929"),
+        claude_model_light=_env("CLAUDE_MODEL_LIGHT", "claude-haiku-4-5-20251001"),
+
+        scheduler_cron_enabled=_env("SCHEDULER_CRON_ENABLED", "false").lower() == "true",
 
         chaqt_api_base=_env("CHAQT_API_BASE", "https://api.chaqt.com"),
         chaqt_admin_email=_env("CHAQT_ADMIN_EMAIL", required=True),

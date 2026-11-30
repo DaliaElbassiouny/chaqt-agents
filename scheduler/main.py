@@ -1,4 +1,15 @@
-"""Top-level scheduler. Runs forever, fires each agent on its cron."""
+"""Top-level scheduler.
+
+By default this container does NOT fire any agent automatically.
+Set SCHEDULER_CRON_ENABLED=true in .env only after you've manually verified
+that each agent produces sensible output.
+
+To run an agent on demand (no cron needed):
+
+    docker compose exec scheduler python -m scheduler.run_once market_intel
+    docker compose exec scheduler python -m scheduler.run_once customer_intel
+    docker compose exec scheduler python -m scheduler.run_once cmo
+"""
 from __future__ import annotations
 
 import signal
@@ -11,6 +22,7 @@ from apscheduler.triggers.cron import CronTrigger
 from agents.cmo.agent import CMOAgent
 from agents.customer_intel.agent import CustomerIntelAgent
 from agents.market_intel.agent import MarketIntelAgent
+from shared.config import get_config
 from shared.logger import get_logger
 
 
@@ -38,30 +50,51 @@ def run_cmo():
         log.exception("cmo.unhandled")
 
 
+def _idle_forever():
+    """Keep the container alive so `docker exec` works, without firing anything."""
+    log.info("scheduler.idle", reason="SCHEDULER_CRON_ENABLED=false")
+    stop = False
+
+    def _stop(signum, _frame):
+        nonlocal stop
+        log.info("scheduler.shutdown", signal=signum)
+        stop = True
+
+    signal.signal(signal.SIGINT, _stop)
+    signal.signal(signal.SIGTERM, _stop)
+    while not stop:
+        time.sleep(60)
+
+
 def main():
+    cfg = get_config()
+    if not cfg.scheduler_cron_enabled:
+        _idle_forever()
+        return
+
     scheduler = BlockingScheduler(timezone="UTC")
 
-    # Daily competitor monitoring at 06:00 UTC
+    # Weekly competitor monitoring: Monday 06:00 UTC.
     scheduler.add_job(
         run_market_intel,
-        CronTrigger(hour=6, minute=0),
-        id="market_intel_daily",
-        name="Market Intelligence (daily)",
+        CronTrigger(day_of_week="mon", hour=6, minute=0),
+        id="market_intel_weekly",
+        name="Market Intelligence (weekly)",
         max_instances=1,
         misfire_grace_time=3600,
     )
 
-    # Daily customer analysis at 07:00 UTC (after market intel)
+    # Weekly customer analysis: Monday 07:00 UTC.
     scheduler.add_job(
         run_customer_intel,
-        CronTrigger(hour=7, minute=0),
-        id="customer_intel_daily",
-        name="Customer Intelligence (daily)",
+        CronTrigger(day_of_week="mon", hour=7, minute=0),
+        id="customer_intel_weekly",
+        name="Customer Intelligence (weekly)",
         max_instances=1,
         misfire_grace_time=3600,
     )
 
-    # Weekly strategic plan on Sunday 09:00 UTC
+    # Weekly strategic plan: Sunday 09:00 UTC.
     scheduler.add_job(
         run_cmo,
         CronTrigger(day_of_week="sun", hour=9, minute=0),
@@ -79,7 +112,7 @@ def main():
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
 
-    log.info("scheduler.starting")
+    log.info("scheduler.starting", cron_enabled=True)
     scheduler.start()
 
 
