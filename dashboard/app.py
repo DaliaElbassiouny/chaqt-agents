@@ -1,11 +1,17 @@
-"""Read-only dashboard — a single page Dalia opens to see what the agents did."""
+"""CHAQT Agents dashboard.
+
+Focused on the acquisition pipeline:
+  - Pending drafts (with one-click Approve / Reject)
+  - Recent sends
+  - Recent agent runs + insights
+"""
 from __future__ import annotations
 
 import secrets
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Request, status
-from fastapi.responses import HTMLResponse
+from fastapi import Depends, FastAPI, Form, HTTPException, Request, status
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 
 from shared import db
@@ -31,7 +37,56 @@ def _check_auth(credentials: HTTPBasicCredentials = Depends(security)) -> str:
     return credentials.username
 
 
-def _recent_runs(limit: int = 20) -> list[dict[str, Any]]:
+# ---------- queries ----------
+
+def _pipeline_counts() -> dict[str, int]:
+    row = db.fetch_one(
+        """
+        SELECT
+          (SELECT COUNT(*) FROM targets WHERE status='new')      AS new_targets,
+          (SELECT COUNT(*) FROM outreach_drafts WHERE status='pending')  AS pending_drafts,
+          (SELECT COUNT(*) FROM outreach_drafts WHERE status='approved') AS approved_drafts,
+          (SELECT COUNT(*) FROM outreach_sent WHERE sent_at > NOW() - INTERVAL '7 days') AS sent_7d,
+          (SELECT COUNT(*) FROM outreach_sent WHERE opened_at IS NOT NULL
+                                                 AND sent_at > NOW() - INTERVAL '7 days') AS opened_7d,
+          (SELECT COUNT(*) FROM outreach_sent WHERE signup_user_id IS NOT NULL) AS signups
+        """
+    )
+    return row or {}
+
+
+def _pending_drafts(limit: int = 40) -> list[dict[str, Any]]:
+    return db.fetch_all(
+        """
+        SELECT d.id, d.subject, d.body, d.rationale, d.created_at, d.cost_usd,
+               t.full_name, t.title, t.company, t.email, t.country,
+               t.fit_score, t.fit_reason, t.linkedin_url, t.tags
+          FROM outreach_drafts d
+          JOIN targets t ON t.id = d.target_id
+         WHERE d.status = 'pending'
+         ORDER BY t.fit_score DESC NULLS LAST, d.created_at DESC
+         LIMIT %s
+        """,
+        (limit,),
+    )
+
+
+def _recent_sent(limit: int = 25) -> list[dict[str, Any]]:
+    return db.fetch_all(
+        """
+        SELECT s.sent_at, s.opened_at, s.clicked_at, s.replied_at, s.bounced,
+               d.subject, t.full_name, t.email, t.title, t.company
+          FROM outreach_sent s
+          JOIN outreach_drafts d ON d.id = s.draft_id
+          JOIN targets t ON t.id = s.target_id
+         ORDER BY s.sent_at DESC
+         LIMIT %s
+        """,
+        (limit,),
+    )
+
+
+def _recent_runs(limit: int = 15) -> list[dict[str, Any]]:
     return db.fetch_all(
         """
         SELECT id, agent_name, status, started_at, finished_at,
@@ -44,117 +99,227 @@ def _recent_runs(limit: int = 20) -> list[dict[str, Any]]:
     )
 
 
-def _recent_insights(limit: int = 30) -> list[dict[str, Any]]:
+def _recent_insights(limit: int = 20) -> list[dict[str, Any]]:
     return db.fetch_all(
         """
         SELECT agent_name, kind, subject, headline, body, severity, created_at
           FROM insights
-         ORDER BY created_at DESC
+         ORDER BY severity DESC, created_at DESC
          LIMIT %s
         """,
         (limit,),
     )
 
 
-def _proposed_campaigns(limit: int = 15) -> list[dict[str, Any]]:
-    return db.fetch_all(
-        """
-        SELECT id, proposed_by, title, rationale, target_segment, channel,
-               content, status, proposed_at
-          FROM campaigns
-         ORDER BY proposed_at DESC
-         LIMIT %s
-        """,
-        (limit,),
-    )
-
+# ---------- routes ----------
 
 @app.get("/healthz", response_class=HTMLResponse)
 def healthz():
     return "ok"
 
 
+@app.post("/drafts/{draft_id}/approve")
+def approve_draft(draft_id: int, user: str = Depends(_check_auth)):
+    db.execute(
+        """
+        UPDATE outreach_drafts
+           SET status='approved', approved_by=%s, approved_at=NOW()
+         WHERE id=%s AND status='pending'
+        """,
+        (user, draft_id),
+    )
+    return RedirectResponse(url="/", status_code=303)
+
+
+@app.post("/drafts/{draft_id}/reject")
+def reject_draft(
+    draft_id: int,
+    reason: str = Form(default=""),
+    user: str = Depends(_check_auth),
+):
+    db.execute(
+        """
+        UPDATE outreach_drafts
+           SET status='rejected', rejected_reason=%s, approved_by=%s, approved_at=NOW()
+         WHERE id=%s AND status='pending'
+        """,
+        (reason[:500], user, draft_id),
+    )
+    return RedirectResponse(url="/", status_code=303)
+
+
 @app.get("/", response_class=HTMLResponse)
 def index(_user: str = Depends(_check_auth)):
+    counts = _pipeline_counts()
+    pending = _pending_drafts()
+    sent = _recent_sent()
     runs = _recent_runs()
     insights = _recent_insights()
-    campaigns = _proposed_campaigns()
+
+    def kpi(label: str, value: Any) -> str:
+        return f"<div class='kpi'><div class='kpi-val'>{value}</div><div class='kpi-lbl'>{label}</div></div>"
+
+    def esc(s: Any) -> str:
+        if s is None:
+            return ""
+        return (str(s)
+                .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
+
+    def nl2br(s: str) -> str:
+        return esc(s).replace("\n", "<br/>")
+
+    def render_draft(d):
+        tags = (d.get("tags") or [])
+        tag_html = " ".join(f"<span class='tag'>{esc(t)}</span>" for t in tags)
+        linkedin = (
+            f"<a href='{esc(d['linkedin_url'])}' target='_blank'>LinkedIn ↗</a>"
+            if d.get("linkedin_url") else ""
+        )
+        return f"""
+<article class='draft'>
+  <div class='draft-head'>
+    <div>
+      <strong>{esc(d['full_name'] or '—')}</strong>
+      <span class='muted'> · {esc(d.get('title') or '')} @ {esc(d.get('company') or '')}</span>
+      <div class='muted small'>{esc(d.get('email'))} · {esc(d.get('country') or '')} {linkedin}</div>
+      <div class='tags'>{tag_html}</div>
+    </div>
+    <div class='fit'>Fit: <strong>{d.get('fit_score') or '—'}</strong>/10
+      <div class='muted small'>{esc(d.get('fit_reason') or '')}</div>
+    </div>
+  </div>
+  <div class='draft-meta muted small'>Why this message: {esc(d.get('rationale') or '')}</div>
+  <div class='subject'><strong>Subject:</strong> {esc(d['subject'] or '')}</div>
+  <div class='body'>{nl2br(d['body'] or '')}</div>
+  <div class='actions'>
+    <form method='post' action='/drafts/{d['id']}/approve' style='display:inline'>
+      <button class='btn btn-approve' type='submit'>✓ Approve &amp; queue to send</button>
+    </form>
+    <form method='post' action='/drafts/{d['id']}/reject' style='display:inline'>
+      <input type='text' name='reason' placeholder='reason (optional)' />
+      <button class='btn btn-reject' type='submit'>✕ Reject</button>
+    </form>
+  </div>
+</article>"""
+
+    def render_sent(s):
+        signals = []
+        if s.get("opened_at"):  signals.append("<span class='sig ok'>opened</span>")
+        if s.get("clicked_at"): signals.append("<span class='sig ok'>clicked</span>")
+        if s.get("replied_at"): signals.append("<span class='sig ok'>replied</span>")
+        if s.get("bounced"):    signals.append("<span class='sig bad'>bounced</span>")
+        return (
+            f"<tr><td>{s['sent_at'].strftime('%m-%d %H:%M')}</td>"
+            f"<td>{esc(s['full_name'])}<br/><span class='muted small'>{esc(s['email'])}</span></td>"
+            f"<td>{esc(s['subject'])}</td>"
+            f"<td>{' '.join(signals) or '—'}</td></tr>"
+        )
 
     def render_run(r):
         cost = f"${(r['cost_usd'] or 0):.3f}"
         return (
-            f"<tr><td>{r['started_at'].strftime('%Y-%m-%d %H:%M')}</td>"
-            f"<td>{r['agent_name']}</td>"
-            f"<td class='status status-{r['status']}'>{r['status']}</td>"
+            f"<tr><td>{r['started_at'].strftime('%m-%d %H:%M')}</td>"
+            f"<td>{esc(r['agent_name'])}</td>"
+            f"<td class='status status-{esc(r['status'])}'>{esc(r['status'])}</td>"
             f"<td>{cost}</td>"
-            f"<td>{(r['summary'] or '')[:160]}</td></tr>"
+            f"<td>{esc((r['summary'] or '')[:160])}</td></tr>"
         )
 
     def render_insight(i):
         sev = int(i['severity'] or 2)
         return (
-            f"<tr class='sev-{sev}'>"
-            f"<td>{i['created_at'].strftime('%Y-%m-%d %H:%M')}</td>"
-            f"<td>{i['agent_name']}</td>"
-            f"<td>{i['kind']}</td>"
-            f"<td>{i['subject'] or ''}</td>"
-            f"<td><strong>{i['headline']}</strong><br/>{(i['body'] or '')[:300]}</td>"
+            f"<tr class='sev-{sev}'><td>{i['created_at'].strftime('%m-%d %H:%M')}</td>"
+            f"<td>{esc(i['agent_name'])}</td>"
+            f"<td>{esc(i['kind'])}</td>"
+            f"<td><strong>{esc(i['headline'])}</strong></td>"
             f"<td>{sev}</td></tr>"
         )
 
-    def render_campaign(c):
-        return (
-            f"<tr><td>{c['proposed_at'].strftime('%Y-%m-%d %H:%M')}</td>"
-            f"<td>{c['proposed_by']}</td>"
-            f"<td><strong>{c['title']}</strong><br/>"
-            f"<small>Segment: {c['target_segment'] or '—'} · Channel: {c['channel'] or '—'}</small></td>"
-            f"<td>{c['rationale'][:300]}</td>"
-            f"<td class='status status-{c['status']}'>{c['status']}</td></tr>"
-        )
-
-    html = f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8" />
+    html_doc = f"""<!doctype html>
+<html lang='en'><head><meta charset='utf-8'/>
 <title>CHAQT Agents</title>
 <style>
-  :root {{
-    --bg:#0e1116; --card:#161b22; --border:#2b313a; --text:#e5e9f0;
-    --muted:#8a95a5; --accent:#88b1ff; --ok:#5fc07a; --bad:#ff6b6b;
-  }}
+  :root {{ --bg:#0e1116; --card:#161b22; --border:#2b313a; --text:#e5e9f0;
+          --muted:#8a95a5; --accent:#88b1ff; --ok:#5fc07a; --bad:#ff6b6b; }}
+  * {{ box-sizing: border-box; }}
   body {{ background:var(--bg); color:var(--text); font:14px/1.5 -apple-system,Segoe UI,Roboto,sans-serif; margin:0; }}
-  header {{ padding:20px 28px; border-bottom:1px solid var(--border); }}
-  h1 {{ margin:0; font-size:18px; color:var(--accent); }}
-  main {{ padding:20px 28px; max-width:1200px; margin:0 auto; }}
+  header {{ padding:20px 28px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; }}
+  header h1 {{ margin:0; font-size:18px; color:var(--accent); }}
+  main {{ padding:20px 28px; max-width:1280px; margin:0 auto; }}
   section {{ background:var(--card); border:1px solid var(--border); border-radius:10px; margin-bottom:20px; padding:18px; }}
-  section h2 {{ margin:0 0 12px 0; font-size:14px; color:var(--muted); text-transform:uppercase; letter-spacing:.08em; }}
+  section h2 {{ margin:0 0 12px 0; font-size:13px; color:var(--muted); text-transform:uppercase; letter-spacing:.08em; }}
+
+  .kpis {{ display:grid; grid-template-columns:repeat(6,1fr); gap:12px; }}
+  .kpi {{ background:var(--card); padding:14px; border:1px solid var(--border); border-radius:10px; }}
+  .kpi-val {{ font-size:24px; font-weight:600; color:var(--accent); }}
+  .kpi-lbl {{ font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; margin-top:4px; }}
+
+  .draft {{ border:1px solid var(--border); border-radius:8px; padding:14px; margin-bottom:12px; background:#111621; }}
+  .draft-head {{ display:flex; justify-content:space-between; gap:16px; margin-bottom:8px; }}
+  .fit {{ text-align:right; min-width:120px; }}
+  .draft-meta {{ margin-bottom:8px; padding:8px; background:#0e1116; border-radius:4px; }}
+  .subject {{ margin-bottom:8px; }}
+  .body {{ padding:12px; background:#0e1116; border-radius:6px; margin-bottom:12px; white-space:pre-wrap; font:13px/1.5 ui-monospace, SFMono-Regular,Menlo,monospace; }}
+  .actions {{ display:flex; gap:8px; align-items:center; }}
+  .btn {{ padding:8px 14px; border-radius:6px; border:0; cursor:pointer; font-weight:500; font-size:13px; }}
+  .btn-approve {{ background:var(--ok); color:#0e1116; }}
+  .btn-reject {{ background:var(--bad); color:#0e1116; }}
+  .actions input {{ padding:7px 10px; border:1px solid var(--border); background:var(--bg); color:var(--text); border-radius:6px; margin-right:4px; font-size:13px; }}
+  .tags {{ margin-top:6px; }}
+  .tag {{ display:inline-block; background:rgba(136,177,255,.10); color:var(--accent); padding:1px 8px; border-radius:10px; font-size:11px; margin-right:4px; }}
+  a {{ color:var(--accent); }}
+  .muted {{ color:var(--muted); }} .small {{ font-size:12px; }}
+
   table {{ width:100%; border-collapse:collapse; }}
-  th, td {{ text-align:left; padding:8px 10px; border-bottom:1px solid var(--border); vertical-align:top; }}
+  th,td {{ text-align:left; padding:8px 10px; border-bottom:1px solid var(--border); vertical-align:top; }}
   th {{ font-weight:500; color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.06em; }}
   .status {{ display:inline-block; padding:2px 8px; border-radius:4px; font-size:12px; }}
-  .status-succeeded, .status-approved {{ background:rgba(95,192,122,.15); color:var(--ok); }}
-  .status-failed, .status-rejected {{ background:rgba(255,107,107,.15); color:var(--bad); }}
-  .status-running, .status-proposed {{ background:rgba(136,177,255,.15); color:var(--accent); }}
+  .status-succeeded {{ background:rgba(95,192,122,.15); color:var(--ok); }}
+  .status-failed {{ background:rgba(255,107,107,.15); color:var(--bad); }}
+  .status-running {{ background:rgba(136,177,255,.15); color:var(--accent); }}
+  .sig {{ display:inline-block; padding:1px 6px; border-radius:4px; font-size:11px; margin-right:2px; }}
+  .sig.ok {{ background:rgba(95,192,122,.15); color:var(--ok); }}
+  .sig.bad {{ background:rgba(255,107,107,.15); color:var(--bad); }}
   .sev-5 td, .sev-4 td {{ background:rgba(255,107,107,.05); }}
-  small {{ color:var(--muted); }}
 </style></head>
 <body>
 <header><h1>CHAQT Agents</h1></header>
 <main>
+
   <section>
-    <h2>Last 20 agent runs</h2>
+    <h2>Acquisition pipeline — last 7 days</h2>
+    <div class='kpis'>
+      {kpi("New targets", counts.get("new_targets",0))}
+      {kpi("Pending review", counts.get("pending_drafts",0))}
+      {kpi("Approved queue", counts.get("approved_drafts",0))}
+      {kpi("Sent 7d", counts.get("sent_7d",0))}
+      {kpi("Opened 7d", counts.get("opened_7d",0))}
+      {kpi("Sign-ups", counts.get("signups",0))}
+    </div>
+  </section>
+
+  <section>
+    <h2>Pending drafts — approve one by one</h2>
+    {''.join(render_draft(d) for d in pending) or "<div class='muted'>No pending drafts. Give the Scout + Writer a few minutes to run.</div>"}
+  </section>
+
+  <section>
+    <h2>Recent sends</h2>
+    <table><thead><tr><th>Sent</th><th>Recipient</th><th>Subject</th><th>Signals</th></tr></thead>
+    <tbody>{''.join(render_sent(s) for s in sent) or "<tr><td colspan=4 class='muted'>no sends yet</td></tr>"}</tbody></table>
+  </section>
+
+  <section>
+    <h2>Last 15 agent runs</h2>
     <table><thead><tr><th>Started</th><th>Agent</th><th>Status</th><th>Cost</th><th>Summary</th></tr></thead>
-    <tbody>{''.join(render_run(r) for r in runs) or '<tr><td colspan=5>no runs yet</td></tr>'}</tbody></table>
+    <tbody>{''.join(render_run(r) for r in runs) or "<tr><td colspan=5 class='muted'>no runs yet</td></tr>"}</tbody></table>
   </section>
 
   <section>
     <h2>Recent insights</h2>
-    <table><thead><tr><th>At</th><th>Agent</th><th>Kind</th><th>Subject</th><th>Headline / body</th><th>Sev</th></tr></thead>
-    <tbody>{''.join(render_insight(i) for i in insights) or '<tr><td colspan=6>no insights yet</td></tr>'}</tbody></table>
+    <table><thead><tr><th>At</th><th>Agent</th><th>Kind</th><th>Headline</th><th>Sev</th></tr></thead>
+    <tbody>{''.join(render_insight(i) for i in insights) or "<tr><td colspan=5 class='muted'>no insights yet</td></tr>"}</tbody></table>
   </section>
 
-  <section>
-    <h2>Proposed campaigns (awaiting review)</h2>
-    <table><thead><tr><th>Proposed</th><th>By</th><th>Campaign</th><th>Rationale</th><th>Status</th></tr></thead>
-    <tbody>{''.join(render_campaign(c) for c in campaigns) or '<tr><td colspan=5>no campaigns yet</td></tr>'}</tbody></table>
-  </section>
 </main></body></html>"""
-    return html
+    return html_doc

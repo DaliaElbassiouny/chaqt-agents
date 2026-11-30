@@ -16,14 +16,20 @@ import sys
 
 from agents.cmo.agent import CMOAgent
 from agents.customer_intel.agent import CustomerIntelAgent
+from agents.expert_scout.agent import ExpertScoutAgent
 from agents.market_intel.agent import MarketIntelAgent
+from agents.outreach_writer.agent import OutreachWriterAgent
+from agents.sender.agent import SenderAgent
 from shared.logger import get_logger
 
 
 AGENTS = {
-    "market_intel":   MarketIntelAgent,
-    "customer_intel": CustomerIntelAgent,
-    "cmo":            CMOAgent,
+    "market_intel":    MarketIntelAgent,
+    "customer_intel":  CustomerIntelAgent,
+    "cmo":             CMOAgent,
+    "expert_scout":    ExpertScoutAgent,
+    "outreach_writer": OutreachWriterAgent,
+    "sender":          SenderAgent,
 }
 
 

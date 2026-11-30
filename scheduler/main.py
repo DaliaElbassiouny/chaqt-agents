@@ -21,7 +21,10 @@ from apscheduler.triggers.cron import CronTrigger
 
 from agents.cmo.agent import CMOAgent
 from agents.customer_intel.agent import CustomerIntelAgent
+from agents.expert_scout.agent import ExpertScoutAgent
 from agents.market_intel.agent import MarketIntelAgent
+from agents.outreach_writer.agent import OutreachWriterAgent
+from agents.sender.agent import SenderAgent
 from shared.config import get_config
 from shared.logger import get_logger
 
@@ -50,6 +53,27 @@ def run_cmo():
         log.exception("cmo.unhandled")
 
 
+def run_expert_scout():
+    try:
+        ExpertScoutAgent().execute()
+    except Exception:
+        log.exception("expert_scout.unhandled")
+
+
+def run_outreach_writer():
+    try:
+        OutreachWriterAgent().execute()
+    except Exception:
+        log.exception("outreach_writer.unhandled")
+
+
+def run_sender():
+    try:
+        SenderAgent().execute()
+    except Exception:
+        log.exception("sender.unhandled")
+
+
 def _idle_forever():
     """Keep the container alive so `docker exec` works, without firing anything."""
     log.info("scheduler.idle", reason="SCHEDULER_CRON_ENABLED=false")
@@ -67,6 +91,15 @@ def _idle_forever():
 
 
 def main():
+    # Apply any pending SQL migrations before doing anything.
+    try:
+        from shared.migrations import run_pending
+        n = run_pending()
+        if n:
+            log.info("migrations.applied", count=n)
+    except Exception:
+        log.exception("migrations.startup_failed")
+
     cfg = get_config()
     if not cfg.scheduler_cron_enabled:
         _idle_forever()
@@ -74,34 +107,53 @@ def main():
 
     scheduler = BlockingScheduler(timezone="UTC")
 
-    # Weekly competitor monitoring: Monday 06:00 UTC.
+    # --- Analytical layer (weekly) ---
     scheduler.add_job(
         run_market_intel,
         CronTrigger(day_of_week="mon", hour=6, minute=0),
         id="market_intel_weekly",
         name="Market Intelligence (weekly)",
-        max_instances=1,
-        misfire_grace_time=3600,
+        max_instances=1, misfire_grace_time=3600,
     )
-
-    # Weekly customer analysis: Monday 07:00 UTC.
     scheduler.add_job(
         run_customer_intel,
         CronTrigger(day_of_week="mon", hour=7, minute=0),
         id="customer_intel_weekly",
         name="Customer Intelligence (weekly)",
-        max_instances=1,
-        misfire_grace_time=3600,
+        max_instances=1, misfire_grace_time=3600,
     )
-
-    # Weekly strategic plan: Sunday 09:00 UTC.
     scheduler.add_job(
         run_cmo,
         CronTrigger(day_of_week="sun", hour=9, minute=0),
         id="cmo_weekly",
         name="CMO weekly plan",
-        max_instances=1,
-        misfire_grace_time=6 * 3600,
+        max_instances=1, misfire_grace_time=6 * 3600,
+    )
+
+    # --- Acquisition pipeline (daily) ---
+    # 08:00 UTC — scout for ~20 new targets
+    scheduler.add_job(
+        run_expert_scout,
+        CronTrigger(hour=8, minute=0),
+        id="expert_scout_daily",
+        name="Expert Scout (daily)",
+        max_instances=1, misfire_grace_time=3600,
+    )
+    # 08:15 UTC — draft outreach for new targets
+    scheduler.add_job(
+        run_outreach_writer,
+        CronTrigger(hour=8, minute=15),
+        id="outreach_writer_daily",
+        name="Outreach Writer (daily)",
+        max_instances=1, misfire_grace_time=3600,
+    )
+    # Every 2 hours during the day — send anything Dalia approved
+    scheduler.add_job(
+        run_sender,
+        CronTrigger(hour="9-19/2", minute=5),
+        id="sender_frequent",
+        name="Sender (every 2h daytime)",
+        max_instances=1, misfire_grace_time=1800,
     )
 
     def shutdown(signum, _frame):

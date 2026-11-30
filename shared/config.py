@@ -37,6 +37,9 @@ class Config(BaseModel):
     resend_api_key: str
     resend_from: str
 
+    # Apollo (for Expert Scout)
+    apollo_api_key: str
+
     # Postgres
     postgres_host: str
     postgres_port: int
@@ -76,6 +79,8 @@ def get_config() -> Config:
 
         resend_api_key=_env("RESEND_API_KEY", ""),
         resend_from=_env("RESEND_FROM", "hello@mail.chaqt.com"),
+
+        apollo_api_key=_env("APOLLO_API_KEY", ""),
 
         postgres_host=_env("POSTGRES_HOST", "postgres"),
         postgres_port=int(_env("POSTGRES_PORT", "5432")),

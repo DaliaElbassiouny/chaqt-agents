@@ -1,0 +1,197 @@
+"""Outreach Writer Agent — turns scouted targets into personalized emails.
+
+Pulls targets with status='new' that don't yet have a draft, writes a
+personalized cold email for each, and saves them to `outreach_drafts` with
+status='pending' so they appear in the dashboard for human approval.
+"""
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from shared import claude as claude_client
+from shared import db
+from shared.agent_base import Agent
+from shared.config import get_config
+
+
+SYSTEM_PROMPT = """You write cold outreach emails on behalf of CHAQT (chaqt.com).
+
+CHAQT is a monetization platform for experts — coaches, consultants, doctors,
+therapists, advisors. They make a shareable link, people pay to chat / call /
+book sessions with them. Core advantages vs Western platforms (Topmate,
+Superpeer, Cal.com):
+  - Native Arabic UI and Egyptian / Gulf localization
+  - Lower platform fees
+  - Local payment rails (Fawry, Stripe MENA, STC Pay, Mada)
+  - Faster payouts to MENA bank accounts
+
+You are given ONE target person with their profile. Write a single cold
+email in English (unless their profile clearly indicates Arabic is their
+primary language — then write in Egyptian Arabic, warm and professional).
+
+Rules:
+  - Short. Under 110 words in the body. People scan.
+  - Personal first line that references something specific from their profile
+    (title, company, visible focus). Do NOT make things up — if you don't have
+    something specific to reference, say what caught your eye about their role.
+  - Clear single ask: a 10-min demo call OR "want to try CHAQT free, I'll set
+    you up?". Pick whichever fits their persona better.
+  - No fake urgency, no "circling back", no "quick question", no "hope this
+    finds you well". Human, direct, specific.
+  - Subject line: concrete and specific to them. Not "Opportunity for you".
+  - End with a single sentence sign-off from "Ahmed @ CHAQT".
+  - Include one short rationale line explaining WHY this message for THIS
+    person — this is for the human reviewer, not for the recipient.
+
+Output valid JSON only."""
+
+
+OUTPUT_SCHEMA_HINT = """Respond with ONLY a JSON object matching this schema:
+
+{
+  "subject": "...",
+  "body": "...",       // plain text, no markdown. Use \\n\\n for paragraphs.
+  "language": "en" or "ar",
+  "rationale": "one line, why this message for this person",
+  "primary_angle": "lower_fees" | "arabic_ui" | "mena_payments" | "faster_payouts" | "other"
+}
+"""
+
+
+def _pending_targets(limit: int = 20) -> list[dict[str, Any]]:
+    """Targets scored as a fit that don't yet have a draft."""
+    return db.fetch_all(
+        """
+        SELECT t.id, t.external_id, t.full_name, t.first_name, t.last_name,
+               t.title, t.company, t.email, t.linkedin_url, t.country, t.city,
+               t.tags, t.bio, t.fit_score, t.fit_reason
+          FROM targets t
+          LEFT JOIN outreach_drafts d ON d.target_id = t.id
+         WHERE t.status = 'new'
+           AND t.email IS NOT NULL
+           AND d.id IS NULL
+         ORDER BY t.fit_score DESC NULLS LAST, t.created_at DESC
+         LIMIT %s
+        """,
+        (limit,),
+    )
+
+
+class OutreachWriterAgent(Agent):
+    name = "outreach_writer"
+
+    batch_size = 15
+
+    def run(self):
+        targets = _pending_targets(limit=self.batch_size)
+        self.log.info("writer.targets", count=len(targets))
+
+        last_result = None
+        drafted = 0
+        total_cost = 0.0
+
+        for t in targets:
+            profile = {
+                "full_name": t.get("full_name"),
+                "first_name": t.get("first_name"),
+                "title": t.get("title"),
+                "company": t.get("company"),
+                "country": t.get("country"),
+                "city": t.get("city"),
+                "linkedin_url": t.get("linkedin_url"),
+                "tags": t.get("tags") or [],
+                "bio": t.get("bio"),
+                "fit_reason": t.get("fit_reason"),
+            }
+            user_msg = (
+                OUTPUT_SCHEMA_HINT.strip()
+                + "\n\nTarget profile:\n"
+                + json.dumps(profile, ensure_ascii=False, indent=2)
+            )
+
+            try:
+                result = claude_client.call(
+                    model=get_config().claude_model_execution,
+                    system=SYSTEM_PROMPT,
+                    messages=[{"role": "user", "content": user_msg}],
+                    max_tokens=1024,
+                    temperature=0.4,
+                )
+            except Exception:
+                self.log.exception("writer.claude_failed", target_id=t["id"])
+                continue
+
+            parsed = _safe_json_parse(result.text)
+            if not parsed or not parsed.get("body"):
+                self.log.warning("writer.parse_empty", target_id=t["id"])
+                continue
+
+            try:
+                db.execute(
+                    """
+                    INSERT INTO outreach_drafts
+                      (target_id, channel, subject, body, rationale, model, cost_usd, status)
+                    VALUES (%s, 'email', %s, %s, %s, %s, %s, 'pending')
+                    """,
+                    (
+                        t["id"],
+                        parsed.get("subject", "")[:300],
+                        parsed["body"],
+                        parsed.get("rationale"),
+                        result.model,
+                        result.cost_usd,
+                    ),
+                )
+                db.execute(
+                    "UPDATE targets SET status='drafted', last_touched_at=NOW() WHERE id = %s",
+                    (t["id"],),
+                )
+                drafted += 1
+                total_cost += result.cost_usd
+                last_result = result
+            except Exception:
+                self.log.exception("writer.insert_failed", target_id=t["id"])
+
+        self.record_insight(
+            run_id=self.current_run_id,
+            kind="writer_summary",
+            headline=f"Drafted {drafted} outreach emails",
+            body=None,
+            severity=1,
+            evidence={"source": "outreach_writer", "cost_usd": total_cost},
+        )
+
+        if last_result is None:
+            from shared.claude import ClaudeResult
+            return ClaudeResult(
+                text="{}", input_tokens=0, output_tokens=0,
+                cache_read_tokens=0, cache_creation_tokens=0,
+                cost_usd=0.0,
+                model=get_config().claude_model_execution, raw=None,
+            )
+        return last_result
+
+
+def _safe_json_parse(text: str) -> dict[str, Any] | None:
+    if not text:
+        return None
+    text = text.strip()
+    if text.startswith("```"):
+        text = text.strip("`")
+        if text.lower().startswith("json"):
+            text = text[4:]
+        text = text.strip()
+        if text.endswith("```"):
+            text = text[:-3].strip()
+    try:
+        return json.loads(text)
+    except Exception:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start >= 0 and end > start:
+            try:
+                return json.loads(text[start : end + 1])
+            except Exception:
+                return None
+        return None
