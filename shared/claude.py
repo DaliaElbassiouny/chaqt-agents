@@ -25,11 +25,13 @@ from shared.config import get_config
 # Per-million-token prices (USD). Keep in sync with Anthropic's pricing page.
 # Falls back to the execution model's prices for unknown models.
 _PRICES: dict[str, tuple[float, float]] = {
-    "claude-opus-4-20250514":      (15.00, 75.00),
-    "claude-sonnet-4-5-20250929":   (3.00, 15.00),
-    "claude-sonnet-4-20250514":     (3.00, 15.00),
-    "claude-haiku-4-5-20251001":    (1.00,  5.00),
-    "claude-haiku-4-20250514":      (0.80,  4.00),
+    "claude-opus-5-5":        (15.00, 75.00),
+    "claude-opus-4-8":        (15.00, 75.00),
+    "claude-opus-4-7":        (15.00, 75.00),
+    "claude-sonnet-5-5":       (3.00, 15.00),
+    "claude-sonnet-4-6":       (3.00, 15.00),
+    "claude-haiku-5-5":        (1.00,  5.00),
+    "claude-haiku-4-5":        (1.00,  5.00),
 }
 
 

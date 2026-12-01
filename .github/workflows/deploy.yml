@@ -57,9 +57,9 @@ jobs:
           # Build a .env locally then scp it. This way secrets never pass via logs.
           cat > .env.deploy <<EOF
           CLAUDE_API_KEY=${{ secrets.CLAUDE_API_KEY }}
-          CLAUDE_MODEL_STRATEGIC=claude-opus-4-20250514
-          CLAUDE_MODEL_EXECUTION=claude-sonnet-4-5-20250929
-          CLAUDE_MODEL_LIGHT=claude-haiku-4-5-20251001
+          CLAUDE_MODEL_STRATEGIC=claude-opus-4-7
+          CLAUDE_MODEL_EXECUTION=claude-sonnet-4-6
+          CLAUDE_MODEL_LIGHT=claude-haiku-4-5
 
           # Safety off while we verify agents. Flip to true after a clean test.
           SCHEDULER_CRON_ENABLED=false

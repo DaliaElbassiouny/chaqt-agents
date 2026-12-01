@@ -63,9 +63,9 @@ class Config(BaseModel):
 def get_config() -> Config:
     return Config(
         claude_api_key=_env("CLAUDE_API_KEY", required=True),
-        claude_model_strategic=_env("CLAUDE_MODEL_STRATEGIC", "claude-opus-4-20250514"),
-        claude_model_execution=_env("CLAUDE_MODEL_EXECUTION", "claude-sonnet-4-5-20250929"),
-        claude_model_light=_env("CLAUDE_MODEL_LIGHT", "claude-haiku-4-5-20251001"),
+        claude_model_strategic=_env("CLAUDE_MODEL_STRATEGIC", "claude-opus-4-7"),
+        claude_model_execution=_env("CLAUDE_MODEL_EXECUTION", "claude-sonnet-4-6"),
+        claude_model_light=_env("CLAUDE_MODEL_LIGHT", "claude-haiku-4-5"),
 
         scheduler_cron_enabled=_env("SCHEDULER_CRON_ENABLED", "false").lower() == "true",
 
