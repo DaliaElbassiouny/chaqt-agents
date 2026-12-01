@@ -83,20 +83,44 @@ def mixed_people_search(
     wait=wait_exponential(multiplier=1, min=1, max=10),
     reraise=True,
 )
-def enrich_person(*, email: str | None = None, linkedin_url: str | None = None) -> dict[str, Any]:
-    """Enrich a single person — reveals email if we have another identifier.
-    Costs an Apollo credit on success.
+def enrich_person(
+    *,
+    person_id: str | None = None,
+    email: str | None = None,
+    linkedin_url: str | None = None,
+    first_name: str | None = None,
+    last_name: str | None = None,
+    organization_name: str | None = None,
+) -> dict[str, Any]:
+    """Enrich a single person — reveals email given some identifier.
+
+    Use `person_id` (Apollo's id from a search) when you have it; it's the
+    cheapest / most reliable match. Costs 1 Apollo lead credit on success.
     """
     payload: dict[str, Any] = {"reveal_personal_emails": True}
+    if person_id:
+        payload["id"] = person_id
     if email:
         payload["email"] = email
     if linkedin_url:
         payload["linkedin_url"] = linkedin_url
+    if first_name:
+        payload["first_name"] = first_name
+    if last_name:
+        payload["last_name"] = last_name
+    if organization_name:
+        payload["organization_name"] = organization_name
+
     r = httpx.post(
         f"{APOLLO_BASE}/people/match",
         headers=_headers(),
         json=payload,
         timeout=45.0,
     )
-    r.raise_for_status()
+    if r.status_code >= 400:
+        raise httpx.HTTPStatusError(
+            f"Apollo /people/match returned {r.status_code}: {r.text[:500]}",
+            request=r.request,
+            response=r,
+        )
     return r.json()

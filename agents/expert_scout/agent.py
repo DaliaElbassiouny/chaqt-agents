@@ -90,11 +90,15 @@ class ExpertScoutAgent(Agent):
     # Apollo credits are finite — cap the batch
     per_page = 10
 
+    # Hard cap on enrichment credits per run — protects the Apollo budget.
+    max_enrichments_per_run = 5
+
     def run(self):
         # Remember how many searches we've done so we rotate through slices.
         offset = int(self.read_memory("search_cursor", default=0) or 0)
         total_inserted = 0
         total_scored = 0
+        enriched_count = 0
 
         last_api_result: Any = None
         for i in range(self.searches_per_run):
@@ -172,22 +176,23 @@ class ExpertScoutAgent(Agent):
                     continue
 
                 email = (p.get("email") or "").strip() or None
-                # Apollo api_search returns email_status but masks the actual email.
-                # For strong matches, spend 1 credit to enrich and reveal it.
-                if not email and p.get("id"):
+                # Apollo api_search returns anonymized people with no email.
+                # For strong matches, spend 1 lead credit to enrich by Apollo id.
+                if not email and p.get("id") and enriched_count < self.max_enrichments_per_run:
                     try:
-                        enriched = apollo_client.enrich_person(
-                            linkedin_url=p.get("linkedin_url"),
-                        )
+                        enriched_count += 1
+                        enriched = apollo_client.enrich_person(person_id=p.get("id"))
                         person = enriched.get("person") or {}
                         email = (person.get("email") or "").strip() or None
-                        # Merge back any fields we didn't have
-                        for k in ("first_name", "last_name", "title", "country",
-                                  "city", "linkedin_url", "twitter_url", "headline"):
-                            if not p.get(k) and person.get(k):
+                        # Merge enriched fields back into our record
+                        for k in ("name", "first_name", "last_name", "title",
+                                  "country", "city", "linkedin_url",
+                                  "twitter_url", "headline", "email_status"):
+                            if person.get(k) and not p.get(k):
                                 p[k] = person.get(k)
-                    except Exception:
-                        self.log.exception("scout.enrich_failed", ext_id=p.get("id"))
+                    except Exception as e:
+                        self.log.error("scout.enrich_failed",
+                                       ext_id=p.get("id"), err=str(e)[:200])
                 if not email:
                     continue
 
@@ -234,14 +239,24 @@ class ExpertScoutAgent(Agent):
         self.write_memory("last_run_summary", {
             "scored": total_scored,
             "inserted": total_inserted,
+            "enriched": enriched_count,
         })
         self.record_insight(
             run_id=self.current_run_id,
             kind="scout_summary",
-            headline=f"Scored {total_scored}, added {total_inserted} new targets",
+            headline=(
+                f"Scored {total_scored}, enriched {enriched_count}, "
+                f"added {total_inserted} new targets"
+            ),
             body=None,
             evidence={"source": "expert_scout"},
             severity=1,
+        )
+        self.log.info(
+            "scout.done",
+            scored=total_scored,
+            enriched=enriched_count,
+            inserted=total_inserted,
         )
 
         return result if total_scored else _dummy_result_for_empty_run(last_api_result)
