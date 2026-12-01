@@ -108,14 +108,21 @@ def call(
     kwargs: dict[str, Any] = dict(
         model=model,
         max_tokens=max_tokens,
-        temperature=temperature,
         system=system_blocks,
         messages=messages,
     )
     if tools:
         kwargs["tools"] = tools
 
-    resp = _client().messages.create(**kwargs)
+    # `temperature` isn't supported by every SDK/model combination; try with it,
+    # fall back without it if the SDK rejects the kwarg.
+    try:
+        resp = _client().messages.create(temperature=temperature, **kwargs)
+    except TypeError as e:
+        if "temperature" in str(e):
+            resp = _client().messages.create(**kwargs)
+        else:
+            raise
 
     # Flatten text content blocks
     text_parts: list[str] = []
