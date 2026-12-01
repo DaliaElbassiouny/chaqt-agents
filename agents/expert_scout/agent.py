@@ -25,12 +25,10 @@ from shared.config import get_config
 # (lower fees vs western platforms, Arabic UI, local payment rails).
 ICP_SEARCHES = [
     {
-        "person_titles": ["coach", "mentor", "advisor", "consultant"],
+        "person_titles": ["coach", "business coach", "life coach", "executive coach"],
         "person_locations": [
-            "United Arab Emirates", "Saudi Arabia", "Egypt",
-            "Jordan", "Qatar", "Kuwait",
+            "United Arab Emirates", "Saudi Arabia", "Egypt", "Jordan",
         ],
-        "q_keywords": "book a call OR 1:1 OR consultation",
     },
     {
         "person_titles": ["psychologist", "therapist", "counselor", "nutritionist"],
@@ -39,9 +37,8 @@ ICP_SEARCHES = [
         ],
     },
     {
-        "person_titles": ["founder", "ceo"],
+        "person_titles": ["consultant", "advisor", "mentor"],
         "person_locations": ["United Arab Emirates", "Saudi Arabia", "Egypt"],
-        "q_keywords": "coach OR mentor OR advisor",
     },
 ]
 
@@ -91,7 +88,7 @@ class ExpertScoutAgent(Agent):
     searches_per_run = 1
 
     # Apollo credits are finite — cap the batch
-    per_page = 20
+    per_page = 10
 
     def run(self):
         # Remember how many searches we've done so we rotate through slices.
@@ -114,7 +111,17 @@ class ExpertScoutAgent(Agent):
                 continue
             last_api_result = api
 
-            people = api.get("people") or []
+            # Apollo returns results under either 'people' or 'contacts' depending
+            # on the endpoint + plan. Union them.
+            people = (api.get("people") or []) + (api.get("contacts") or [])
+            self.log.info(
+                "scout.response",
+                idx=idx,
+                keys=list(api.keys()),
+                people_count=len(api.get("people") or []),
+                contacts_count=len(api.get("contacts") or []),
+                pagination=api.get("pagination"),
+            )
             if not people:
                 continue
 
@@ -161,14 +168,27 @@ class ExpertScoutAgent(Agent):
                     continue
                 score = int(sel.get("fit_score", 0) or 0)
                 total_scored += 1
-                if score < 6:
+                if score < 7:
                     continue
 
                 email = (p.get("email") or "").strip() or None
+                # Apollo api_search returns email_status but masks the actual email.
+                # For strong matches, spend 1 credit to enrich and reveal it.
+                if not email and p.get("id"):
+                    try:
+                        enriched = apollo_client.enrich_person(
+                            linkedin_url=p.get("linkedin_url"),
+                        )
+                        person = enriched.get("person") or {}
+                        email = (person.get("email") or "").strip() or None
+                        # Merge back any fields we didn't have
+                        for k in ("first_name", "last_name", "title", "country",
+                                  "city", "linkedin_url", "twitter_url", "headline"):
+                            if not p.get(k) and person.get(k):
+                                p[k] = person.get(k)
+                    except Exception:
+                        self.log.exception("scout.enrich_failed", ext_id=p.get("id"))
                 if not email:
-                    # Apollo often returns email_status without the actual value
-                    # unless we enrich — skip for now, Writer will re-queue if
-                    # we add enrichment later.
                     continue
 
                 try:

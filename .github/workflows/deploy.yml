@@ -61,8 +61,8 @@ jobs:
           CLAUDE_MODEL_EXECUTION=claude-sonnet-4-5-20250929
           CLAUDE_MODEL_LIGHT=claude-haiku-4-5-20251001
 
-          # Auto-run on schedule. Set to false if you want to pause everything.
-          SCHEDULER_CRON_ENABLED=true
+          # Safety off while we verify agents. Flip to true after a clean test.
+          SCHEDULER_CRON_ENABLED=false
 
           CHAQT_API_BASE=https://api.chaqt.com
           CHAQT_ADMIN_EMAIL=${{ secrets.CHAQT_ADMIN_EMAIL }}
