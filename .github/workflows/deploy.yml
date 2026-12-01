@@ -27,25 +27,29 @@ jobs:
           ssh-keyscan -t ed25519,rsa -H "${{ secrets.SSH_HOST }}" >> ~/.ssh/known_hosts
 
       - name: Sync repo to server
+        env:
+          # Token embedded in the URL is the simplest way to auth git over HTTPS
+          # from the server. Short-lived GITHUB_TOKEN, scoped to this repo.
+          REPO_URL: "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
         run: |
-          # First-time clone (no-op if already cloned); then force-sync to current HEAD.
-          ssh -o StrictHostKeyChecking=yes "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" bash -s <<'EOF'
+          ssh -o StrictHostKeyChecking=yes "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
+              REPO_URL="$REPO_URL" bash -s <<'EOF'
           set -euo pipefail
           cd /opt/chaqt-agents
 
           if [ ! -d .git ]; then
-            # Initialize bare repo contents for the first time
             git init -q -b main
-            git remote add origin https://github.com/${{ github.repository }}.git || true
           fi
 
-          # Actions provides a short-lived GITHUB_TOKEN; we do the fetch over HTTPS
-          # with it. That saves us from storing a long-lived PAT on the server.
-          git -c credential.helper= \
-              -c http.extraheader="AUTHORIZATION: bearer ${{ secrets.GITHUB_TOKEN }}" \
-              fetch --depth=1 origin main
+          # Always (re-)point origin to the tokenized URL so auth works.
+          git remote remove origin 2>/dev/null || true
+          git remote add origin "$REPO_URL"
 
+          git fetch --depth=1 origin main
           git reset --hard FETCH_HEAD
+
+          # Scrub the token from stored config so it's not left on disk.
+          git remote set-url origin "https://github.com/DaliaElbassiouny/chaqt-agents.git"
           EOF
 
       - name: Write .env on server (from repo secrets)
