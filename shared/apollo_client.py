@@ -48,6 +48,8 @@ def mixed_people_search(
 ) -> dict[str, Any]:
     """Search Apollo for people matching our ICP criteria.
 
+    Uses the public API endpoint /api/v1/people/search (not the web-only
+    /mixed_people/search which 422's without a session cookie).
     Documented at https://docs.apollo.io/reference/people-search.
     """
     payload: dict[str, Any] = {"page": page, "per_page": per_page}
@@ -61,12 +63,19 @@ def mixed_people_search(
         payload["q_keywords"] = q_keywords
 
     r = httpx.post(
-        f"{APOLLO_BASE}/mixed_people/search",
+        f"{APOLLO_BASE}/people/search",
         headers=_headers(),
         json=payload,
         timeout=45.0,
     )
-    r.raise_for_status()
+    if r.status_code >= 400:
+        # Surface the actual Apollo error body — the default raise_for_status
+        # hides it and we need it to debug plan/permission issues.
+        raise httpx.HTTPStatusError(
+            f"Apollo /people/search returned {r.status_code}: {r.text[:500]}",
+            request=r.request,
+            response=r,
+        )
     return r.json()
 
 
