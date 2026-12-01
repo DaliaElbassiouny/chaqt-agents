@@ -63,16 +63,14 @@ def mixed_people_search(
         payload["q_keywords"] = q_keywords
 
     r = httpx.post(
-        f"{APOLLO_BASE}/people/search",
+        f"{APOLLO_BASE}/mixed_people/api_search",
         headers=_headers(),
         json=payload,
         timeout=45.0,
     )
     if r.status_code >= 400:
-        # Surface the actual Apollo error body — the default raise_for_status
-        # hides it and we need it to debug plan/permission issues.
         raise httpx.HTTPStatusError(
-            f"Apollo /people/search returned {r.status_code}: {r.text[:500]}",
+            f"Apollo /mixed_people/api_search returned {r.status_code}: {r.text[:500]}",
             request=r.request,
             response=r,
         )
