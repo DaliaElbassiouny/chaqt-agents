@@ -161,7 +161,6 @@ class OutreachWriterAgent(Agent):
                     max_tokens=2048,
                     temperature=0.4,
                     tools=[EMIT_EMAIL_TOOL],
-                    tool_choice={"type": "tool", "name": "emit_email"},
                 )
             except Exception:
                 self.log.exception("writer.claude_failed", target_id=t["id"])
