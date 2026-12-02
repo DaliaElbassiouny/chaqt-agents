@@ -131,28 +131,28 @@ def main():
     )
 
     # --- Acquisition pipeline (daily) ---
-    # 08:00 UTC — scout for ~20 new targets
+    # 08:00 UTC â scout for ~20 new targets
     scheduler.add_job(
         run_expert_scout,
-        CronTrigger(hour=8, minute=0),
-        id="expert_scout_daily",
-        name="Expert Scout (daily)",
+        CronTrigger(hour="*/4", minute=0),
+        id="expert_scout_4h",
+        name="Expert Scout (every 4h, 24/7)",
         max_instances=1, misfire_grace_time=3600,
     )
-    # 08:15 UTC — draft outreach for new targets
+    # 08:15 UTC â draft outreach for new targets
     scheduler.add_job(
         run_outreach_writer,
-        CronTrigger(hour=8, minute=15),
-        id="outreach_writer_daily",
-        name="Outreach Writer (daily)",
+        CronTrigger(minute=15),
+        id="outreach_writer_hourly",
+        name="Outreach Writer (every hour, 24/7)",
         max_instances=1, misfire_grace_time=3600,
     )
-    # Every 2 hours during the day — send anything Dalia approved
+    # Every 2 hours during the day â send anything Dalia approved
     scheduler.add_job(
         run_sender,
-        CronTrigger(hour="9-19/2", minute=5),
-        id="sender_frequent",
-        name="Sender (every 2h daytime)",
+        CronTrigger(hour="8-20", minute="*/30"),
+        id="sender_30min_daytime",
+        name="Sender (every 30 min, polite hours)",
         max_instances=1, misfire_grace_time=1800,
     )
 
