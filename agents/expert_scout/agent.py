@@ -20,48 +20,93 @@ from shared.agent_base import Agent
 from shared.config import get_config
 
 
-# ICP: people already monetizing their expertise OR obviously able to.
-# MENA / Arabic-speaking skew because that's where CHAQT has the strongest hook
-# (lower fees vs western platforms, Arabic UI, local payment rails).
+# ICP: experts in English-speaking Western markets who already monetize their
+# time (or clearly can). CHAQT's wedge for them is simplicity — ONE link
+# replaces Topmate + Calendly + Stripe + Zoom.
 ICP_SEARCHES = [
+    # Life / business / executive / career coaches
     {
-        "person_titles": ["coach", "business coach", "life coach", "executive coach"],
+        "person_titles": [
+            "life coach", "business coach", "executive coach", "career coach",
+        ],
         "person_locations": [
-            "United Arab Emirates", "Saudi Arabia", "Egypt", "Jordan",
+            "United States", "Canada", "United Kingdom", "Australia",
         ],
     },
+    # Mental health professionals
     {
-        "person_titles": ["psychologist", "therapist", "counselor", "nutritionist"],
+        "person_titles": [
+            "psychologist", "therapist", "counselor", "clinical psychologist",
+            "psychotherapist",
+        ],
         "person_locations": [
-            "United Arab Emirates", "Saudi Arabia", "Egypt", "Jordan",
+            "United States", "Canada", "United Kingdom", "Australia",
         ],
     },
+    # Health / fitness / nutrition
     {
-        "person_titles": ["consultant", "advisor", "mentor"],
-        "person_locations": ["United Arab Emirates", "Saudi Arabia", "Egypt"],
+        "person_titles": [
+            "nutritionist", "dietitian", "personal trainer", "fitness coach",
+            "health coach",
+        ],
+        "person_locations": [
+            "United States", "Canada", "United Kingdom", "Australia",
+        ],
+    },
+    # Financial / tax / legal advisors
+    {
+        "person_titles": [
+            "financial advisor", "tax advisor", "financial planner",
+            "tax consultant", "investment advisor",
+        ],
+        "person_locations": [
+            "United States", "Canada", "United Kingdom", "Australia",
+        ],
+    },
+    # Independent consultants / mentors
+    {
+        "person_titles": [
+            "consultant", "advisor", "mentor", "strategic advisor",
+            "startup mentor",
+        ],
+        "person_locations": [
+            "United States", "Canada", "United Kingdom", "Australia",
+        ],
     },
 ]
 
 
 SYSTEM_PROMPT = """You are the Expert Scout agent for CHAQT (chaqt.com).
 
-CHAQT lets experts (coaches, doctors, consultants, therapists, influencers)
-charge for chats / voice / video consultations. Lower fees than Western
-platforms and native Arabic UI are the biggest hooks.
+CHAQT is a monetization platform where experts share ONE link that covers
+chat, voice calls, video sessions, bookings, and payment — replacing the
+Topmate + Calendly + Stripe + Zoom stack with one simple page. The target
+market is English-speaking Western experts (US, Canada, UK, Australia) who
+already sell 1:1 time or clearly could.
 
 You get a batch of people pulled from Apollo. For each one, decide:
   - fit_score 1-10: how well they match our ICP
   - fit_reason: one short sentence
-  - tags: short labels like coach, mentor, arabic, MENA, already_monetizes, high_follower, team_lead
+  - tags: short labels like coach, therapist, independent, has_website,
+    already_monetizes, high_follower, agency, corporate
 
 Scoring guide:
-  - 9-10: Clearly monetizes 1:1 time, MENA-based or Arabic-speaking, visible audience.
-  - 7-8: Solid professional who could monetize, right geo, no explicit proof yet.
-  - 5-6: Decent profile but doesn't fit the core wedge.
-  - 1-4: Weak fit — corporate role, no monetization angle, no audience.
+  - 9-10: Clearly sells 1:1 time right now (independent coach/therapist/advisor
+    with a visible personal brand, booking page, or named practice).
+  - 7-8: Solid independent professional who could easily monetize — good title,
+    looks personally branded, no explicit proof yet.
+  - 5-6: Right title but looks like an employee at a big firm — low intent to
+    switch tools.
+  - 1-4: Clear corporate role, agency executive with no 1:1 offering, no
+    monetization angle.
 
-Skip anyone with fit_score < 6 in your output. Never fabricate — if a field is
-missing, leave it out.
+Favor signals that hint they're independent and sell time: title like
+"Founder & Coach", personal website in LinkedIn, "I work with clients 1:1",
+small company (their own practice). Penalize targets at large firms with no
+sign of a personal practice.
+
+Skip anyone with fit_score < 6 in your output. Never fabricate — if a field
+is missing, leave it out.
 
 Output valid JSON only."""
 
@@ -84,14 +129,22 @@ OUTPUT_SCHEMA_HINT = """Respond with ONLY a JSON object matching this schema:
 class ExpertScoutAgent(Agent):
     name = "expert_scout"
 
-    # How many ICP search slices we run per invocation
-    searches_per_run = 1
+    # How many ICP search slices we run per invocation.
+    # 2 means ~20 candidates scored per run, and we rotate through the 5 ICP
+    # slices every ~3 runs so we don't keep hitting the same people.
+    searches_per_run = 2
 
     # Apollo credits are finite — cap the batch
     per_page = 10
 
     # Hard cap on enrichment credits per run — protects the Apollo budget.
-    max_enrichments_per_run = 5
+    # At 10 cap × ~1 run/day = 10 credits/day = 2700+ days of runway on her
+    # current balance. Realistic yield is 3-6 enrichments per run.
+    max_enrichments_per_run = 10
+
+    # Fit score required to spend an Apollo enrichment credit. Raised from 7
+    # to 8 so we only pay for the clearly-strong candidates.
+    enrich_min_score = 8
 
     def run(self):
         # Remember how many searches we've done so we rotate through slices.
@@ -101,6 +154,7 @@ class ExpertScoutAgent(Agent):
         enriched_count = 0
 
         last_api_result: Any = None
+        result = None
         for i in range(self.searches_per_run):
             idx = (offset + i) % len(ICP_SEARCHES)
             query = ICP_SEARCHES[idx]
@@ -172,7 +226,8 @@ class ExpertScoutAgent(Agent):
                     continue
                 score = int(sel.get("fit_score", 0) or 0)
                 total_scored += 1
-                if score < 7:
+                # Stricter threshold: only enrich/insert strong matches.
+                if score < self.enrich_min_score:
                     continue
 
                 email = (p.get("email") or "").strip() or None
@@ -259,7 +314,7 @@ class ExpertScoutAgent(Agent):
             inserted=total_inserted,
         )
 
-        return result if total_scored else _dummy_result_for_empty_run(last_api_result)
+        return result if result is not None else _dummy_result_for_empty_run(last_api_result)
 
 
 def _dummy_result_for_empty_run(api_result):
