@@ -7,6 +7,7 @@ status='pending' so they appear in the dashboard for human approval.
 from __future__ import annotations
 
 import json
+import re
 from typing import Any
 
 from shared import claude as claude_client
@@ -27,8 +28,12 @@ Superpeer, Cal.com):
   - Faster payouts to MENA bank accounts
 
 You are given ONE target person with their profile. Write a single cold
-email in English (unless their profile clearly indicates Arabic is their
-primary language — then write in Egyptian Arabic, warm and professional).
+email in ENGLISH by default.
+
+ONLY use Arabic if the target's full_name, first_name, or title contains
+actual Arabic script characters (أ ب ت ث ج ح خ...). A MENA country code or
+English-transliterated Arabic name alone is NOT enough — write in English.
+When in doubt, write in English.
 
 Rules:
   - Short. Under 110 words in the body. People scan.
@@ -44,19 +49,42 @@ Rules:
   - Include one short rationale line explaining WHY this message for THIS
     person — this is for the human reviewer, not for the recipient.
 
-Output valid JSON only."""
+You MUST call the `emit_email` tool exactly once with the email content.
+Do not reply with plain text."""
 
 
-OUTPUT_SCHEMA_HINT = """Respond with ONLY a JSON object matching this schema:
-
-{
-  "subject": "...",
-  "body": "...",       // plain text, no markdown. Use \\n\\n for paragraphs.
-  "language": "en" or "ar",
-  "rationale": "one line, why this message for this person",
-  "primary_angle": "lower_fees" | "arabic_ui" | "mena_payments" | "faster_payouts" | "other"
+EMIT_EMAIL_TOOL = {
+    "name": "emit_email",
+    "description": "Emit a drafted cold outreach email for one target.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "subject": {
+                "type": "string",
+                "description": "Email subject line, concrete and specific to this person.",
+            },
+            "body": {
+                "type": "string",
+                "description": "Email body, plain text (use \\n\\n for paragraph breaks). Under 110 words.",
+            },
+            "language": {
+                "type": "string",
+                "enum": ["en", "ar"],
+                "description": "en = English (default), ar = Arabic (only if target name/title is in Arabic script).",
+            },
+            "rationale": {
+                "type": "string",
+                "description": "One line, for the human reviewer: why this message for this person.",
+            },
+            "primary_angle": {
+                "type": "string",
+                "enum": ["lower_fees", "arabic_ui", "mena_payments", "faster_payouts", "other"],
+                "description": "Which CHAQT advantage this email leads with.",
+            },
+        },
+        "required": ["subject", "body", "language", "rationale", "primary_angle"],
+    },
 }
-"""
 
 
 def _pending_targets(limit: int = 20) -> list[dict[str, Any]]:
@@ -76,6 +104,21 @@ def _pending_targets(limit: int = 20) -> list[dict[str, Any]]:
         """,
         (limit,),
     )
+
+
+def _extract_tool_use(result) -> dict[str, Any] | None:
+    """Pull the emit_email tool-use block from a ClaudeResult's raw response."""
+    raw = getattr(result, "raw", None)
+    if raw is None:
+        return None
+    content = getattr(raw, "content", None) or []
+    for block in content:
+        btype = getattr(block, "type", None) or (block.get("type") if isinstance(block, dict) else None)
+        if btype == "tool_use":
+            name = getattr(block, "name", None) or (block.get("name") if isinstance(block, dict) else None)
+            if name == "emit_email":
+                return getattr(block, "input", None) or (block.get("input") if isinstance(block, dict) else None)
+    return None
 
 
 class OutreachWriterAgent(Agent):
@@ -105,9 +148,9 @@ class OutreachWriterAgent(Agent):
                 "fit_reason": t.get("fit_reason"),
             }
             user_msg = (
-                OUTPUT_SCHEMA_HINT.strip()
-                + "\n\nTarget profile:\n"
+                "Target profile:\n"
                 + json.dumps(profile, ensure_ascii=False, indent=2)
+                + "\n\nCall the emit_email tool with the drafted email."
             )
 
             try:
@@ -115,16 +158,27 @@ class OutreachWriterAgent(Agent):
                     model=get_config().claude_model_execution,
                     system=SYSTEM_PROMPT,
                     messages=[{"role": "user", "content": user_msg}],
-                    max_tokens=1024,
+                    max_tokens=2048,
                     temperature=0.4,
+                    tools=[EMIT_EMAIL_TOOL],
+                    tool_choice={"type": "tool", "name": "emit_email"},
                 )
             except Exception:
                 self.log.exception("writer.claude_failed", target_id=t["id"])
                 continue
 
-            parsed = _safe_json_parse(result.text)
+            parsed = _extract_tool_use(result)
+            # Fallback: try to parse plain-text JSON if tool_use missing
+            if not parsed:
+                parsed = _safe_json_parse(result.text)
+
             if not parsed or not parsed.get("body"):
-                self.log.warning("writer.parse_empty", target_id=t["id"], raw_text=(result.text or "")[:800])
+                self.log.warning(
+                    "writer.parse_empty",
+                    target_id=t["id"],
+                    raw_text=(result.text or "")[:800],
+                    stop_reason=getattr(result.raw, "stop_reason", None) if result.raw else None,
+                )
                 continue
 
             try:
@@ -136,7 +190,7 @@ class OutreachWriterAgent(Agent):
                     """,
                     (
                         t["id"],
-                        parsed.get("subject", "")[:300],
+                        (parsed.get("subject") or "")[:300],
                         parsed["body"],
                         parsed.get("rationale"),
                         result.model,
@@ -173,7 +227,11 @@ class OutreachWriterAgent(Agent):
         return last_result
 
 
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
 def _safe_json_parse(text: str) -> dict[str, Any] | None:
+    """Fallback JSON parser for plain-text responses. Strips control chars."""
     if not text:
         return None
     text = text.strip()
@@ -184,6 +242,8 @@ def _safe_json_parse(text: str) -> dict[str, Any] | None:
         text = text.strip()
         if text.endswith("```"):
             text = text[:-3].strip()
+    # Strip control characters that break json.loads on raw Arabic responses
+    text = _CONTROL_CHARS_RE.sub("", text)
     try:
         return json.loads(text)
     except Exception:
