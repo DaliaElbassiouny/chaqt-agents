@@ -62,7 +62,8 @@ jobs:
           CLAUDE_MODEL_LIGHT=claude-haiku-5-5
 
           # Safety off while we verify agents. Flip to true after a clean test.
-          SCHEDULER_CRON_ENABLED=false
+          SCHEDULER_CRON_ENABLED=true
+          enable scheduler cron
 
           CHAQT_API_BASE=https://api.chaqt.com
           CHAQT_ADMIN_EMAIL=${{ secrets.CHAQT_ADMIN_EMAIL }}
