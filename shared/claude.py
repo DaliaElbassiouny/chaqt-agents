@@ -92,6 +92,7 @@ def call(
     max_tokens: int = 4096,
     temperature: float = 0.3,
     tools: list[dict[str, Any]] | None = None,
+    tool_choice: dict[str, Any] | None = None,
     cache_system: bool = True,
 ) -> ClaudeResult:
     """One-shot Claude call with prompt caching on the system prompt."""
@@ -115,6 +116,8 @@ def call(
     )
     if tools:
         kwargs["tools"] = tools
+    if tool_choice:
+        kwargs["tool_choice"] = tool_choice
 
     # `temperature` isn't supported by every SDK/model combination; try with it,
     # fall back without it if the SDK rejects the kwarg.
