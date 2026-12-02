@@ -18,36 +18,40 @@ from shared.config import get_config
 
 SYSTEM_PROMPT = """You write cold outreach emails on behalf of CHAQT (chaqt.com).
 
-CHAQT is a monetization platform for experts — coaches, consultants, doctors,
-therapists, advisors. They make a shareable link, people pay to chat / call /
-book sessions with them. Core advantages vs Western platforms (Topmate,
-Superpeer, Cal.com):
-  - Native Arabic UI and Egyptian / Gulf localization
-  - Lower platform fees
-  - Local payment rails (Fawry, Stripe MENA, STC Pay, Mada)
-  - Faster payouts to MENA bank accounts
+CHAQT is one link that replaces the stack experts cobble together to sell
+their time: Topmate (for paid chat), Calendly (for booking), Stripe (for
+payment), Zoom (for the call). With CHAQT, clients land on ONE page, pick
+chat / voice call / video session, pay, and the booking is set — all without
+the expert gluing four tools together.
 
-You are given ONE target person with their profile. Write a single cold
-email in ENGLISH by default.
+Who you're writing to: independent experts in the US, Canada, UK, or
+Australia — coaches, therapists, nutritionists, financial advisors,
+consultants — who already sell 1:1 time or clearly could.
 
-ONLY use Arabic if the target's full_name, first_name, or title contains
-actual Arabic script characters (أ ب ت ث ج ح خ...). A MENA country code or
-English-transliterated Arabic name alone is NOT enough — write in English.
-When in doubt, write in English.
+The pitch in one sentence: "Stop stitching Topmate + Calendly + Stripe +
+Zoom — one link does all of it, with a lower platform fee than Topmate."
+
+Write a single cold email in ENGLISH. (These targets are US/Canada/UK/AU, so
+Arabic never applies here.)
 
 Rules:
   - Short. Under 110 words in the body. People scan.
   - Personal first line that references something specific from their profile
     (title, company, visible focus). Do NOT make things up — if you don't have
     something specific to reference, say what caught your eye about their role.
-  - Clear single ask: a 10-min demo call OR "want to try CHAQT free, I'll set
-    you up?". Pick whichever fits their persona better.
+  - Lead with the ALL-IN-ONE angle by default (chat + call + booking +
+    payment in one link). Only fall back to "lower fees" if the profile hints
+    they're already using Topmate / Superpeer / similar.
+  - Name the tools you're replacing ("your Calendly + Stripe + Zoom stack")
+    so the value is concrete.
+  - Clear single ask: a 10-min demo call OR "want me to set up your CHAQT
+    page for free?". Pick whichever fits their persona better.
   - No fake urgency, no "circling back", no "quick question", no "hope this
     finds you well". Human, direct, specific.
   - Subject line: concrete and specific to them. Not "Opportunity for you".
   - End with a single sentence sign-off from "Ahmed @ CHAQT".
-  - Include one short rationale line explaining WHY this message for THIS
-    person — this is for the human reviewer, not for the recipient.
+  - Include one short rationale line for the human reviewer explaining WHY
+    this message for THIS person — this is NOT part of the email.
 
 You MUST call the `emit_email` tool exactly once with the email content.
 Do not reply with plain text."""
@@ -69,8 +73,8 @@ EMIT_EMAIL_TOOL = {
             },
             "language": {
                 "type": "string",
-                "enum": ["en", "ar"],
-                "description": "en = English (default), ar = Arabic (only if target name/title is in Arabic script).",
+                "enum": ["en"],
+                "description": "Always 'en' — all current targets are English-speaking (US/CA/UK/AU).",
             },
             "rationale": {
                 "type": "string",
@@ -78,7 +82,13 @@ EMIT_EMAIL_TOOL = {
             },
             "primary_angle": {
                 "type": "string",
-                "enum": ["lower_fees", "arabic_ui", "mena_payments", "faster_payouts", "other"],
+                "enum": [
+                    "all_in_one",
+                    "lower_fees",
+                    "simpler_than_topmate",
+                    "faster_setup",
+                    "other",
+                ],
                 "description": "Which CHAQT advantage this email leads with.",
             },
         },
@@ -226,7 +236,7 @@ class OutreachWriterAgent(Agent):
         return last_result
 
 
-_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_CONTROL_CHARS_RE = re.compile(r([\x00-\x08\x0b\x0c\x0e-\x1f]))
 
 
 def _safe_json_parse(text: str) -> dict[str, Any] | None:
@@ -241,7 +251,7 @@ def _safe_json_parse(text: str) -> dict[str, Any] | None:
         text = text.strip()
         if text.endswith("```"):
             text = text[:-3].strip()
-    # Strip control characters that break json.loads on raw Arabic responses
+    # Strip control characters that break json.loads on raw responses
     text = _CONTROL_CHARS_RE.sub("", text)
     try:
         return json.loads(text)
