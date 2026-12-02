@@ -124,7 +124,7 @@ class OutreachWriterAgent(Agent):
 
             parsed = _safe_json_parse(result.text)
             if not parsed or not parsed.get("body"):
-                self.log.warning("writer.parse_empty", target_id=t["id"])
+                self.log.warning("writer.parse_empty", target_id=t["id"], raw_text=(result.text or "")[:800])
                 continue
 
             try:
