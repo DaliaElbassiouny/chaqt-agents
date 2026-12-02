@@ -3,11 +3,19 @@ name: Reset Target
 # Triggered by pushing a tag like `reset-target-2-<timestamp>` to delete
 # the target's drafts and reset its status back to 'new' so the Writer
 # re-drafts it next run.
+#
+# Also supports manual workflow_dispatch with a target_id input.
 
 on:
   push:
     tags:
       - 'reset-target-*'
+  workflow_dispatch:
+    inputs:
+      target_id:
+        description: "Target DB id to reset (deletes its drafts, status -> 'new')"
+        required: true
+        type: string
 
 concurrency:
   group: draft-decisions
@@ -16,13 +24,18 @@ jobs:
   reset:
     runs-on: ubuntu-latest
     steps:
-      - name: Parse tag
+      - name: Parse tag / input
         id: parse
         run: |
-          tag="${GITHUB_REF#refs/tags/}"
-          rest="${tag#reset-target-}"
-          id="${rest%-*-*}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            id="${{ inputs.target_id }}"
+          else
+            tag="${GITHUB_REF#refs/tags/}"
+            rest="${tag#reset-target-}"
+            id="${rest%-*-*}"
+          fi
           echo "target_id=$id" >> "$GITHUB_OUTPUT"
+          echo "Resetting target_id=$id"
 
       - name: Set up SSH agent
         uses: webfactory/ssh-agent@v0.9.0
