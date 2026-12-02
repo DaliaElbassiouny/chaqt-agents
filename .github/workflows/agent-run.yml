@@ -1,8 +1,7 @@
 name: Agent Run
 
-# Triggered by pushing a tag that starts with "agent-<name>-".
-# Claude can push these tags from its cloud container — no terminal on your
-# machine needed. Example tag: "agent-expert_scout-20261202-0115"
+# Triggered either by pushing a tag like "agent-outreach_writer-20261202-0115"
+# OR via the "Run workflow" button (workflow_dispatch) on the Actions tab.
 #
 # Supported <name>: expert_scout | outreach_writer | sender |
 #                   customer_intel | market_intel | cmo
@@ -11,6 +10,19 @@ on:
   push:
     tags:
       - 'agent-*'
+  workflow_dispatch:
+    inputs:
+      agent:
+        description: "Which agent to run"
+        required: true
+        type: choice
+        options:
+          - expert_scout
+          - outreach_writer
+          - sender
+          - customer_intel
+          - market_intel
+          - cmo
 
 concurrency:
   group: agent-run-${{ github.ref }}
@@ -20,22 +32,24 @@ jobs:
   run:
     runs-on: ubuntu-latest
     steps:
-      - name: Parse agent name from tag
+      - name: Parse agent name
         id: parse
         run: |
-          tag="${GITHUB_REF#refs/tags/}"
-          echo "Tag: $tag"
-          # Strip leading "agent-"
-          rest="${tag#agent-}"
-          # Strip trailing -<date>-<time> segment (we expect YYYYMMDD-HHMM)
-          agent="${rest%-*-*}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            agent="${{ inputs.agent }}"
+          else
+            tag="${GITHUB_REF#refs/tags/}"
+            echo "Tag: $tag"
+            rest="${tag#agent-}"
+            agent="${rest%-*-*}"
+          fi
           echo "Agent parsed as: $agent"
           case "$agent" in
             expert_scout|outreach_writer|sender|customer_intel|market_intel|cmo)
               echo "agent=$agent" >> "$GITHUB_OUTPUT"
               ;;
             *)
-              echo "::error::Unknown agent '$agent' (tag was $tag)"
+              echo "::error::Unknown agent '$agent'"
               exit 1
               ;;
           esac
