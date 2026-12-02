@@ -28,53 +28,48 @@ jobs:
       - name: Report
         run: |
           ssh -o StrictHostKeyChecking=yes "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" bash -s <<'EOF'
-          set -euo pipefail
           cd /opt/chaqt-agents
-
-          echo "=== Pipeline counts ==="
-          docker compose exec -T postgres psql -U chaqt_agents -c "
-            SELECT
-              (SELECT COUNT(*) FROM targets)                                 AS total_targets,
-              (SELECT COUNT(*) FROM targets WHERE status='new')              AS new_targets,
-              (SELECT COUNT(*) FROM targets WHERE status='drafted')          AS drafted_targets,
-              (SELECT COUNT(*) FROM targets WHERE status='sent')             AS sent_targets,
-              (SELECT COUNT(*) FROM outreach_drafts WHERE status='pending')  AS pending_drafts,
-              (SELECT COUNT(*) FROM outreach_drafts WHERE status='approved') AS approved_drafts,
-              (SELECT COUNT(*) FROM outreach_drafts WHERE status='sent')     AS sent_drafts,
-              (SELECT COUNT(*) FROM outreach_sent WHERE opened_at IS NOT NULL) AS opened,
-              (SELECT COUNT(*) FROM outreach_sent WHERE replied_at IS NOT NULL) AS replied,
-              (SELECT COUNT(*) FROM outreach_sent WHERE signup_user_id IS NOT NULL) AS signups
-            ;
-          "
-
-          echo ""
-          echo "=== Last 10 agent runs ==="
-          docker compose exec -T postgres psql -U chaqt_agents -c "
-            SELECT id, agent_name, status, started_at::timestamp(0),
-                   round(cost_usd::numeric, 4) AS cost, input_tokens, output_tokens
-              FROM agent_runs
-             ORDER BY id DESC LIMIT 10;
-          "
-
-          echo ""
-          echo "=== Pending drafts (max 20) ==="
-          docker compose exec -T postgres psql -U chaqt_agents -c "
-            SELECT d.id, t.full_name, t.title, t.country, t.fit_score,
-                   LEFT(d.subject, 60) AS subject
-              FROM outreach_drafts d JOIN targets t ON t.id = d.target_id
-             WHERE d.status = 'pending'
-             ORDER BY t.fit_score DESC NULLS LAST, d.created_at DESC
-             LIMIT 20;
-          "
-
-          echo ""
-          echo "=== Pending draft bodies (max 10 full texts) ==="
-          docker compose exec -T postgres psql -U chaqt_agents -t -A -F '|' -c "
-            SELECT d.id || E'\n--- subject: ' || d.subject || E'\n--- to: ' || t.full_name || ' <' || t.email || '>'
-                   || E'\n--- body:\n' || d.body || E'\n============='
-              FROM outreach_drafts d JOIN targets t ON t.id = d.target_id
-             WHERE d.status='pending'
-             ORDER BY t.fit_score DESC NULLS LAST, d.created_at DESC
-             LIMIT 10;
-          "
+          docker compose exec -T postgres psql -U chaqt_agents <<'SQL'
+          \echo
+          \echo === Pipeline counts ===
+          SELECT
+            (SELECT COUNT(*) FROM targets)                                 AS total_targets,
+            (SELECT COUNT(*) FROM targets WHERE status='new')              AS new_targets,
+            (SELECT COUNT(*) FROM targets WHERE status='drafted')          AS drafted_targets,
+            (SELECT COUNT(*) FROM targets WHERE status='sent')             AS sent_targets,
+            (SELECT COUNT(*) FROM outreach_drafts WHERE status='pending')  AS pending_drafts,
+            (SELECT COUNT(*) FROM outreach_drafts WHERE status='approved') AS approved_drafts,
+            (SELECT COUNT(*) FROM outreach_drafts WHERE status='sent')     AS sent_drafts,
+            (SELECT COUNT(*) FROM outreach_sent WHERE opened_at IS NOT NULL) AS opened,
+            (SELECT COUNT(*) FROM outreach_sent WHERE replied_at IS NOT NULL) AS replied,
+            (SELECT COUNT(*) FROM outreach_sent WHERE signup_user_id IS NOT NULL) AS signups
+          ;
+          \echo
+          \echo === Last 10 agent runs ===
+          SELECT id, agent_name, status, started_at::timestamp(0),
+                 round(cost_usd::numeric, 4) AS cost, input_tokens, output_tokens
+            FROM agent_runs
+           ORDER BY id DESC LIMIT 10;
+          \echo
+          \echo === Pending drafts summary ===
+          SELECT d.id, t.full_name, t.title, t.country, t.fit_score,
+                 LEFT(d.subject, 60) AS subject
+            FROM outreach_drafts d JOIN targets t ON t.id = d.target_id
+           WHERE d.status = 'pending'
+           ORDER BY t.fit_score DESC NULLS LAST, d.created_at DESC
+           LIMIT 20;
+          \echo
+          \echo === Pending draft full texts ===
+          \pset format unaligned
+          \pset tuples_only on
+          SELECT E'\n--- draft #' || d.id
+                 || E' ---\nsubject: ' || d.subject
+                 || E'\nto: ' || COALESCE(t.full_name, '?') || ' <' || t.email || '>'
+                 || E'\nbody:\n' || d.body
+                 || E'\n======================='
+            FROM outreach_drafts d JOIN targets t ON t.id = d.target_id
+           WHERE d.status='pending'
+           ORDER BY t.fit_score DESC NULLS LAST, d.created_at DESC
+           LIMIT 10;
+          SQL
           EOF
