@@ -1,0 +1,84 @@
+name: Approve or Reject Drafts
+
+# Triggered by pushing a tag like:
+#   approve-1,3,5-<timestamp>   (approves drafts 1, 3, 5)
+#   reject-2,4-<timestamp>      (rejects drafts 2 and 4)
+#   approve-all-<timestamp>     (approves every pending draft)
+
+on:
+  push:
+    tags:
+      - 'approve-*'
+      - 'reject-*'
+
+concurrency:
+  group: draft-decisions
+
+jobs:
+  decide:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Parse tag
+        id: parse
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          echo "Tag: $tag"
+          action="${tag%%-*}"           # approve | reject
+          rest="${tag#${action}-}"
+          # Strip trailing -<date>-<time>
+          ids="${rest%-*-*}"
+          echo "action=$action" >> "$GITHUB_OUTPUT"
+          echo "ids=$ids"       >> "$GITHUB_OUTPUT"
+
+      - name: Set up SSH agent
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+
+      - name: Trust the server host key
+        run: |
+          mkdir -p ~/.ssh
+          ssh-keyscan -t ed25519,rsa -H "${{ secrets.SSH_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Apply decision on server
+        env:
+          ACTION: ${{ steps.parse.outputs.action }}
+          IDS:    ${{ steps.parse.outputs.ids }}
+        run: |
+          ssh -o StrictHostKeyChecking=yes "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
+              ACTION="$ACTION" IDS="$IDS" bash -s <<'EOF'
+          set -euo pipefail
+          cd /opt/chaqt-agents
+
+          if [ "$ACTION" = "approve" ]; then
+            if [ "$IDS" = "all" ]; then
+              docker compose exec -T postgres psql -U chaqt_agents -c "
+                UPDATE outreach_drafts
+                   SET status='approved', approved_by='claude-via-github',
+                       approved_at=NOW()
+                 WHERE status='pending'
+                 RETURNING id;
+              "
+            else
+              # Comma-separated list of ints only
+              docker compose exec -T postgres psql -U chaqt_agents -c "
+                UPDATE outreach_drafts
+                   SET status='approved', approved_by='claude-via-github',
+                       approved_at=NOW()
+                 WHERE id = ANY(string_to_array('$IDS', ',')::int[])
+                   AND status='pending'
+                 RETURNING id;
+              "
+            fi
+          else
+            docker compose exec -T postgres psql -U chaqt_agents -c "
+              UPDATE outreach_drafts
+                 SET status='rejected', approved_by='claude-via-github',
+                     approved_at=NOW(),
+                     rejected_reason='rejected via github tag'
+               WHERE id = ANY(string_to_array('$IDS', ',')::int[])
+                 AND status='pending'
+               RETURNING id;
+            "
+          fi
+          EOF

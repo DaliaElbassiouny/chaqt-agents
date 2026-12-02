@@ -1,0 +1,71 @@
+name: Agent Run
+
+# Triggered by pushing a tag that starts with "agent-<name>-".
+# Claude can push these tags from its cloud container — no terminal on your
+# machine needed. Example tag: "agent-expert_scout-20261202-0115"
+#
+# Supported <name>: expert_scout | outreach_writer | sender |
+#                   customer_intel | market_intel | cmo
+
+on:
+  push:
+    tags:
+      - 'agent-*'
+
+concurrency:
+  group: agent-run-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Parse agent name from tag
+        id: parse
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          echo "Tag: $tag"
+          # Strip leading "agent-"
+          rest="${tag#agent-}"
+          # Strip trailing -<date>-<time> segment (we expect YYYYMMDD-HHMM)
+          agent="${rest%-*-*}"
+          echo "Agent parsed as: $agent"
+          case "$agent" in
+            expert_scout|outreach_writer|sender|customer_intel|market_intel|cmo)
+              echo "agent=$agent" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::Unknown agent '$agent' (tag was $tag)"
+              exit 1
+              ;;
+          esac
+
+      - name: Set up SSH agent
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+
+      - name: Trust the server host key
+        run: |
+          mkdir -p ~/.ssh
+          ssh-keyscan -t ed25519,rsa -H "${{ secrets.SSH_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Run the agent on the server
+        env:
+          AGENT: ${{ steps.parse.outputs.agent }}
+        run: |
+          ssh -o StrictHostKeyChecking=yes "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
+              AGENT="$AGENT" bash -s <<'EOF'
+          set -euo pipefail
+          cd /opt/chaqt-agents
+          echo "--- running agent: $AGENT ---"
+          docker compose exec -T scheduler python -m scheduler.run_once "$AGENT"
+          echo "--- current pipeline state ---"
+          docker compose exec -T postgres psql -U chaqt_agents -c "
+            SELECT
+              (SELECT COUNT(*) FROM targets WHERE status='new')              AS new_targets,
+              (SELECT COUNT(*) FROM outreach_drafts WHERE status='pending')  AS pending_drafts,
+              (SELECT COUNT(*) FROM outreach_drafts WHERE status='approved') AS approved_drafts,
+              (SELECT COUNT(*) FROM outreach_sent WHERE sent_at > NOW() - INTERVAL '7 days') AS sent_7d;
+          "
+          EOF
