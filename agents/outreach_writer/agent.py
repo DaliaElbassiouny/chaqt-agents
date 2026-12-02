@@ -1,4 +1,4 @@
-"""Outreach Writer Agent â turns scouted targets into personalized emails.
+"""Outreach Writer Agent Ã¢ÂÂ turns scouted targets into personalized emails.
 
 Pulls targets with status='new' that don't yet have a draft, writes a
 personalized cold email for each, and saves them to `outreach_drafts` with
@@ -21,23 +21,23 @@ SYSTEM_PROMPT = """You write cold outreach emails on behalf of CHAQT (chaqt.com)
 CHAQT is one link that replaces the stack experts cobble together to sell
 their time: Topmate (for paid chat), Calendly (for booking), Stripe (for
 payment), Zoom (for the call). With CHAQT, clients land on ONE page, pick
-chat / voice call / video session, pay, and the booking is set â all without
+chat / voice call / video session, pay, and the booking is set — all without
 the expert gluing four tools together.
 
 Who you're writing to: independent experts in the US, Canada, UK, or
-Australia â coaches, therapists, nutritionists, financial advisors,
-consultants â who already sell 1:1 time or clearly could.
+Australia — coaches, therapists, nutritionists, financial advisors,
+consultants — who already sell 1:1 time or clearly could.
 
 The pitch in one sentence: "Stop stitching Topmate + Calendly + Stripe +
-Zoom â one link does all of it, with a lower platform fee than Topmate."
+Zoom — one link does all of it, with a lower platform fee than Topmate."
 
 Write a single cold email in ENGLISH. (These targets are US/Canada/UK/AU, so
 Arabic never applies here.)
 
 Rules:
-  - Short. Under 110 words in the body. People scan.
+  - Short. Under 130 words in the body. People scan.
   - Personal first line that references something specific from their profile
-    (title, company, visible focus). Do NOT make things up â if you don't have
+    (title, company, visible focus). Do NOT make things up — if you don't have
     something specific to reference, say what caught your eye about their role.
   - Lead with the ALL-IN-ONE angle by default (chat + call + booking +
     payment in one link). Only fall back to "lower fees" if the profile hints
@@ -49,9 +49,23 @@ Rules:
   - No fake urgency, no "circling back", no "quick question", no "hope this
     finds you well". Human, direct, specific.
   - Subject line: concrete and specific to them. Not "Opportunity for you".
-  - End with a single sentence sign-off from "Ahmed @ CHAQT".
-  - Include one short rationale line for the human reviewer explaining WHY
-    this message for THIS person â this is NOT part of the email.
+
+REQUIRED FORMAT — every email ends with this exact block, verbatim, after
+the body text (separated by one blank line):
+
+A live example of a CHAQT expert page:
+https://app.chaqt.com/@ahmedalkiremli
+
+Download the CHAQT app:
+iOS — https://apps.apple.com/app/chaqt/id6743349098
+Android — https://play.google.com/store/apps/details?id=com.chaqtapp
+
+Ahmed Al Kiremli
+Founder, CHAQT
+https://chaqt.com
+
+Include one short rationale line for the human reviewer explaining WHY
+this message for THIS person — this is NOT part of the email.
 
 You MUST call the `emit_email` tool exactly once with the email content.
 Do not reply with plain text."""
@@ -74,7 +88,7 @@ EMIT_EMAIL_TOOL = {
             "language": {
                 "type": "string",
                 "enum": ["en"],
-                "description": "Always 'en' â all current targets are English-speaking (US/CA/UK/AU).",
+                "description": "Always 'en' Ã¢ÂÂ all current targets are English-speaking (US/CA/UK/AU).",
             },
             "rationale": {
                 "type": "string",
