@@ -1,0 +1,64 @@
+name: Configure Caddy for dashboard
+
+on:
+  workflow_dispatch: {}
+  push:
+    tags:
+      - 'caddy-setup-*'
+
+concurrency:
+  group: caddy-setup
+
+jobs:
+  configure:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up SSH agent
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.SSH_PRIVATE_KEY }}
+
+      - name: Trust the server host key
+        run: |
+          mkdir -p ~/.ssh
+          ssh-keyscan -t ed25519,rsa -H "${{ secrets.SSH_HOST }}" >> ~/.ssh/known_hosts
+
+      - name: Add Caddy site for agents.daliaqa.com
+        run: |
+          ssh -o StrictHostKeyChecking=yes "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" bash -s <<'EOF'
+          set -euo pipefail
+
+          if ! command -v caddy >/dev/null 2>&1; then
+            if docker ps --format '{{.Names}}' | grep -q caddy; then
+              echo "Caddy appears to be running in Docker, not as a host service."
+              exit 1
+            fi
+            echo "No Caddy installed on host."
+            exit 1
+          fi
+
+          sudo mkdir -p /etc/caddy/conf.d
+          if ! sudo grep -q '^import conf.d/' /etc/caddy/Caddyfile 2>/dev/null; then
+            sudo cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.bak-$(date +%s)
+            echo "" | sudo tee -a /etc/caddy/Caddyfile >/dev/null
+            echo "import conf.d/*.caddy" | sudo tee -a /etc/caddy/Caddyfile >/dev/null
+          fi
+
+          sudo tee /etc/caddy/conf.d/chaqt-agents.caddy >/dev/null <<'CFG'
+          agents.daliaqa.com {
+            encode gzip zstd
+            reverse_proxy 127.0.0.1:8081
+          }
+          CFG
+
+          if sudo caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+            sudo systemctl reload caddy
+            echo "Caddy configured for https://agents.daliaqa.com"
+          else
+            echo "Validation failed — reverting"
+            sudo rm -f /etc/caddy/conf.d/chaqt-agents.caddy
+            exit 1
+          fi
+
+          sudo systemctl status caddy --no-pager | head -20
+          EOF
