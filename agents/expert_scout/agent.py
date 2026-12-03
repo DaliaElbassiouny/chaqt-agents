@@ -1,4 +1,4 @@
-"""Expert Scout Agent — find CHAQT's ICP (experts who monetize their time).
+"""Expert Scout Agent â find CHAQT's ICP (experts who monetize their time).
 
 Pipeline each run:
   1. Pull a page of candidates from Apollo matching CHAQT's ICP filters.
@@ -6,7 +6,7 @@ Pipeline each run:
   3. Insert the strong ones into `targets` with status='new' so the Outreach
      Writer picks them up next.
 
-Deduped by email on insert — re-running is safe.
+Deduped by email on insert â re-running is safe.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from shared.config import get_config
 
 
 # ICP: experts in English-speaking Western markets who already monetize their
-# time (or clearly can). CHAQT's wedge for them is simplicity — ONE link
+# time (or clearly can). CHAQT's wedge for them is simplicity â ONE link
 # replaces Topmate + Calendly + Stripe + Zoom.
 ICP_SEARCHES = [
     # Life / business / executive / career coaches
@@ -79,7 +79,7 @@ ICP_SEARCHES = [
 SYSTEM_PROMPT = """You are the Expert Scout agent for CHAQT (chaqt.com).
 
 CHAQT is a monetization platform where experts share ONE link that covers
-chat, voice calls, video sessions, bookings, and payment — replacing the
+chat, voice calls, video sessions, bookings, and payment â replacing the
 Topmate + Calendly + Stripe + Zoom stack with one simple page. The target
 market is English-speaking Western experts (US, Canada, UK, Australia) who
 already sell 1:1 time or clearly could.
@@ -93,9 +93,9 @@ You get a batch of people pulled from Apollo. For each one, decide:
 Scoring guide:
   - 9-10: Clearly sells 1:1 time right now (independent coach/therapist/advisor
     with a visible personal brand, booking page, or named practice).
-  - 7-8: Solid independent professional who could easily monetize — good title,
+  - 7-8: Solid independent professional who could easily monetize â good title,
     looks personally branded, no explicit proof yet.
-  - 5-6: Right title but looks like an employee at a big firm — low intent to
+  - 5-6: Right title but looks like an employee at a big firm â low intent to
     switch tools.
   - 1-4: Clear corporate role, agency executive with no 1:1 offering, no
     monetization angle.
@@ -105,7 +105,7 @@ Favor signals that hint they're independent and sell time: title like
 small company (their own practice). Penalize targets at large firms with no
 sign of a personal practice.
 
-Skip anyone with fit_score < 6 in your output. Never fabricate — if a field
+Skip anyone with fit_score < 6 in your output. Never fabricate â if a field
 is missing, leave it out.
 
 Output valid JSON only."""
@@ -132,19 +132,19 @@ class ExpertScoutAgent(Agent):
     # How many ICP search slices we run per invocation.
     # 2 means ~20 candidates scored per run, and we rotate through the 5 ICP
     # slices every ~3 runs so we don't keep hitting the same people.
-    searches_per_run = 2
+    searches_per_run = 3
 
-    # Apollo credits are finite — cap the batch
+    # Apollo credits are finite â cap the batch
     per_page = 10
 
-    # Hard cap on enrichment credits per run — protects the Apollo budget.
-    # At 10 cap × ~1 run/day = 10 credits/day = 2700+ days of runway on her
+    # Hard cap on enrichment credits per run â protects the Apollo budget.
+    # At 10 cap Ã ~1 run/day = 10 credits/day = 2700+ days of runway on her
     # current balance. Realistic yield is 3-6 enrichments per run.
-    max_enrichments_per_run = 10
+    max_enrichments_per_run = 15
 
     # Fit score required to spend an Apollo enrichment credit. Raised from 7
     # to 8 so we only pay for the clearly-strong candidates.
-    enrich_min_score = 8
+    enrich_min_score = 7
 
     def run(self):
         # Remember how many searches we've done so we rotate through slices.
