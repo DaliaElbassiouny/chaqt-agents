@@ -20,6 +20,7 @@ from agents.expert_scout.agent import ExpertScoutAgent
 from agents.market_intel.agent import MarketIntelAgent
 from agents.outreach_writer.agent import OutreachWriterAgent
 from agents.sender.agent import SenderAgent
+from agents.funnel_recovery.agent import FunnelRecoveryAgent
 from shared.logger import get_logger
 
 
@@ -30,6 +31,7 @@ AGENTS = {
     "expert_scout":    ExpertScoutAgent,
     "outreach_writer": OutreachWriterAgent,
     "sender":          SenderAgent,
+    "funnel_recovery": FunnelRecoveryAgent,
 }
 
 
@@ -49,7 +51,7 @@ def main() -> int:
         log.exception("run_once.failed", agent=name)
         return 1
     log.info("run_once.ok", agent=name, run_id=run_id)
-    print(f"✓ {name} run #{run_id} succeeded")
+    print(f"â {name} run #{run_id} succeeded")
     return 0
 
 
