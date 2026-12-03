@@ -1,0 +1,16 @@
+# Caddyfile for chaqt-agents dashboard
+# Serves the dashboard on HTTPS via Let's Encrypt.
+# The dashboard inside has its own Basic Auth (DASHBOARD_BASIC_AUTH_*),
+# so Caddy just handles TLS termination + reverse proxy.
+
+{
+	# Admin API off (we don't need it, keeps attack surface small).
+	admin off
+	# Let's Encrypt contact email
+	email ops@chaqtmail.com
+}
+
+agents.daliaqa.com {
+	encode gzip zstd
+	reverse_proxy dashboard:8080
+}
