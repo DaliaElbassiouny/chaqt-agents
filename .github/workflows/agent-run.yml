@@ -23,6 +23,7 @@ on:
           - customer_intel
           - market_intel
           - cmo
+          - funnel_recovery
 
 concurrency:
   group: agent-run-${{ github.ref }}
@@ -45,7 +46,7 @@ jobs:
           fi
           echo "Agent parsed as: $agent"
           case "$agent" in
-            expert_scout|outreach_writer|sender|customer_intel|market_intel|cmo)
+            expert_scout|outreach_writer|sender|customer_intel|market_intel|cmo|funnel_recovery)
               echo "agent=$agent" >> "$GITHUB_OUTPUT"
               ;;
             *)
