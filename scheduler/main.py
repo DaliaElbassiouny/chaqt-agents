@@ -22,6 +22,7 @@ from apscheduler.triggers.cron import CronTrigger
 from agents.cmo.agent import CMOAgent
 from agents.customer_intel.agent import CustomerIntelAgent
 from agents.expert_scout.agent import ExpertScoutAgent
+from agents.funnel_recovery.agent import FunnelRecoveryAgent
 from agents.market_intel.agent import MarketIntelAgent
 from agents.outreach_writer.agent import OutreachWriterAgent
 from agents.sender.agent import SenderAgent
@@ -65,6 +66,13 @@ def run_outreach_writer():
         OutreachWriterAgent().execute()
     except Exception:
         log.exception("outreach_writer.unhandled")
+
+
+def run_funnel_recovery():
+    try:
+        FunnelRecoveryAgent().execute()
+    except Exception:
+        log.exception("funnel_recovery.unhandled")
 
 
 def run_sender():
@@ -131,7 +139,7 @@ def main():
     )
 
     # --- Acquisition pipeline (daily) ---
-    # 08:00 UTC â scout for ~20 new targets
+    # 08:00 UTC Ã¢ÂÂ scout for ~20 new targets
     scheduler.add_job(
         run_expert_scout,
         CronTrigger(hour="*/4", minute=0),
@@ -139,7 +147,7 @@ def main():
         name="Expert Scout (every 4h, 24/7)",
         max_instances=1, misfire_grace_time=3600,
     )
-    # 08:15 UTC â draft outreach for new targets
+    # 08:15 UTC Ã¢ÂÂ draft outreach for new targets
     scheduler.add_job(
         run_outreach_writer,
         CronTrigger(minute=15),
@@ -147,7 +155,17 @@ def main():
         name="Outreach Writer (every hour, 24/7)",
         max_instances=1, misfire_grace_time=3600,
     )
-    # Every 2 hours during the day â send anything Dalia approved
+    # Every 2 hours during the day Ã¢ÂÂ send anything Dalia approved
+    # Funnel recovery — nudges CHAQT users stuck at known drop-off points.
+    # Runs every 2 hours during polite hours (08-22 UTC = 11-01 Cairo).
+    scheduler.add_job(
+        run_funnel_recovery,
+        CronTrigger(hour="8-22/2", minute=25),
+        id="funnel_recovery_2h",
+        name="Funnel Recovery notifications (every 2h, polite hours)",
+        max_instances=1, misfire_grace_time=1800,
+    )
+
     scheduler.add_job(
         run_sender,
         CronTrigger(hour="8-20", minute="*/30"),
