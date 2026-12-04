@@ -17,7 +17,7 @@ from __future__ import annotations
 import os
 from typing import Any, Iterator
 
-import requests
+import httpx
 
 
 _DEFAULT_TIMEOUT = 25
@@ -52,13 +52,17 @@ class ReamazeClient:
 
     def _get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         url = f"{self.base_url}{path}"
-        resp = requests.get(
-            url,
-            params=params or {},
-            auth=(self.login_email, self.api_token),
-            headers={"Accept": "application/json"},
-            timeout=_DEFAULT_TIMEOUT,
-        )
+        try:
+            resp = httpx.get(
+                url,
+                params=params or {},
+                auth=(self.login_email, self.api_token),
+                headers={"Accept": "application/json"},
+                timeout=_DEFAULT_TIMEOUT,
+                follow_redirects=True,
+            )
+        except httpx.RequestError as e:
+            raise ReamazeError(f"Reamaze GET {path} transport error: {type(e).__name__}")
         if resp.status_code >= 400:
             raise ReamazeError(
                 f"Reamaze GET {path} -> {resp.status_code}: {resp.text[:400]}"
@@ -70,13 +74,17 @@ class ReamazeClient:
 
     def _post(self, path: str, data: dict[str, Any]) -> dict[str, Any]:
         url = f"{self.base_url}{path}"
-        resp = requests.post(
-            url,
-            json=data,
-            auth=(self.login_email, self.api_token),
-            headers={"Accept": "application/json", "Content-Type": "application/json"},
-            timeout=_DEFAULT_TIMEOUT,
-        )
+        try:
+            resp = httpx.post(
+                url,
+                json=data,
+                auth=(self.login_email, self.api_token),
+                headers={"Accept": "application/json", "Content-Type": "application/json"},
+                timeout=_DEFAULT_TIMEOUT,
+                follow_redirects=True,
+            )
+        except httpx.RequestError as e:
+            raise ReamazeError(f"Reamaze POST {path} transport error: {type(e).__name__}")
         if resp.status_code >= 400:
             raise ReamazeError(
                 f"Reamaze POST {path} -> {resp.status_code}: {resp.text[:400]}"
