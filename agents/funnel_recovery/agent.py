@@ -1,4 +1,4 @@
-"""Funnel Recovery Agent Ã¢ÂÂ sends in-app notifications to CHAQT users stuck at
+"""Funnel Recovery Agent ÃÂ¢ÃÂÃÂ sends in-app notifications to CHAQT users stuck at
 known drop-off points in their journey.
 
 Flow per run:
@@ -33,7 +33,7 @@ COOLDOWN_DAYS = 7
 # Hard cap on notifications per run to avoid spiky sends.
 MAX_NOTIFICATIONS_PER_RUN = 300
 
-# Per-scenario cap Ã¢ÂÂ don't blast all users in one scenario at once.
+# Per-scenario cap ÃÂ¢ÃÂÃÂ don't blast all users in one scenario at once.
 MAX_PER_SCENARIO_PER_RUN = 100
 
 
@@ -46,13 +46,13 @@ MAX_PER_SCENARIO_PER_RUN = 100
 # NOTE on PostHog event names: CHAQT's PostHog tracking was rolled out June
 # 2026 and Omar prepared an events PR (login_failed, social_auth_completed,
 # account_verified, etc.). If any event name here doesn't match what actually
-# fires, the query just returns zero rows Ã¢ÂÂ safe, no spam.
+# fires, the query just returns zero rows ÃÂ¢ÃÂÃÂ safe, no spam.
 SCENARIOS = [
     # 1. Signed up but never logged in (48h). Approved by Ahmed.
     {
         "key": "signup_no_login",
         "title": "Your CHAQT account is ready",
-        "body": "Open the app and add your profile â it takes 2 minutes.",
+        "body": "Open the app and add your profile Ã¢ÂÂ it takes 2 minutes.",
         "hogql": """
             SELECT distinct_id AS chaqt_user_id
               FROM events
@@ -73,7 +73,7 @@ SCENARIOS = [
     {
         "key": "login_no_group",
         "title": "Add your profile in 2 minutes",
-        "body": "Photo, title, bio â then your CHAQT link is ready to share.",
+        "body": "Photo, title, bio Ã¢ÂÂ then your CHAQT link is ready to share.",
         "hogql": """
             SELECT distinct_id AS chaqt_user_id
               FROM events
@@ -94,7 +94,7 @@ SCENARIOS = [
     {
         "key": "group_no_offering",
         "title": "Add your first service",
-        "body": "Chat, call, or video â set a price and clients can book you.",
+        "body": "Chat, call, or video Ã¢ÂÂ set a price and clients can book you.",
         "hogql": """
             SELECT distinct_id AS chaqt_user_id
               FROM events
@@ -115,7 +115,7 @@ SCENARIOS = [
     {
         "key": "payout_not_completed",
         "title": "Finish payout setup to get paid",
-        "body": "2 minutes left in Settings â Payouts to complete Stripe.",
+        "body": "2 minutes left in Settings Ã¢ÂÂ Payouts to complete Stripe.",
         "hogql": """
             SELECT distinct_id AS chaqt_user_id
               FROM events
@@ -136,7 +136,7 @@ SCENARIOS = [
     {
         "key": "inactive_14d",
         "title": "Haven't seen you lately",
-        "body": "Open the app â a small update can bring more bookings.",
+        "body": "Open the app Ã¢ÂÂ a small update can bring more bookings.",
         "hogql": """
             SELECT distinct_id AS chaqt_user_id
               FROM events
@@ -208,7 +208,15 @@ class FunnelRecoveryAgent(Agent):
             cooling_down = _recently_notified_user_ids(key)
             fresh = [u for u in eligible if u not in cooling_down][:MAX_PER_SCENARIO_PER_RUN]
             if _TEST_USER_IDS:
+                # Test mode with explicit whitelist → only those users.
                 fresh = [u for u in fresh if u in _TEST_USER_IDS]
+            elif _MODE != "live":
+                # Default safety: no whitelist and no 'live' flag → skip this run.
+                self.log.info("funnel_recovery.test_mode_block", key=key, eligible_count=len(eligible))
+                per_scenario_summary.append(
+                    f"{key}: {len(eligible)} eligible, skipped (test mode, no whitelist)"
+                )
+                continue
             cooldown_blocked = len(eligible) - len([u for u in eligible if u not in cooling_down])
             total_skipped_cooldown += cooldown_blocked
 
