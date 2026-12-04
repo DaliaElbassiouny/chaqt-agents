@@ -2,8 +2,9 @@
 
 Focused on the acquisition pipeline:
   - Pending drafts (with one-click Approve / Reject)
-  - Recent sends
+  - Recent sends (with cost, fit reason, signals)
   - Recent agent runs + insights
+  - Cost / value KPIs for stakeholders
 """
 from __future__ import annotations
 
@@ -49,10 +50,55 @@ def _pipeline_counts() -> dict[str, int]:
           (SELECT COUNT(*) FROM outreach_sent WHERE sent_at > NOW() - INTERVAL '7 days') AS sent_7d,
           (SELECT COUNT(*) FROM outreach_sent WHERE opened_at IS NOT NULL
                                                  AND sent_at > NOW() - INTERVAL '7 days') AS opened_7d,
+          (SELECT COUNT(*) FROM outreach_sent WHERE replied_at IS NOT NULL
+                                                 AND sent_at > NOW() - INTERVAL '7 days') AS replied_7d,
           (SELECT COUNT(*) FROM outreach_sent WHERE signup_user_id IS NOT NULL) AS signups
         """
     )
     return row or {}
+
+
+def _cost_kpis_7d() -> dict[str, Any]:
+    """Cost breakdown so stakeholders can judge CAC.
+
+    - total_cost_7d: sum of every agent_runs.cost_usd in the last 7d
+    - sent_7d: emails actually sent in last 7d
+    - avg_cost_per_email: total_cost_7d / sent_7d (NULL if no sends)
+    - per_agent_7d: list of {agent, total_cost, runs} ordered by cost desc
+    """
+    totals = db.fetch_one(
+        """
+        SELECT
+          COALESCE(SUM(cost_usd), 0)::numeric(12,4) AS total_cost_7d,
+          COUNT(*)                                   AS run_count_7d
+          FROM agent_runs
+         WHERE started_at > NOW() - INTERVAL '7 days'
+        """
+    ) or {}
+    sent = db.fetch_one(
+        "SELECT COUNT(*) AS c FROM outreach_sent WHERE sent_at > NOW() - INTERVAL '7 days'"
+    ) or {"c": 0}
+    per_agent = db.fetch_all(
+        """
+        SELECT agent_name,
+               COALESCE(SUM(cost_usd), 0)::numeric(12,4) AS total_cost,
+               COUNT(*) AS runs
+          FROM agent_runs
+         WHERE started_at > NOW() - INTERVAL '7 days'
+         GROUP BY agent_name
+         ORDER BY total_cost DESC
+        """
+    )
+    total = float(totals.get("total_cost_7d") or 0)
+    sent_count = int(sent.get("c") or 0)
+    avg = (total / sent_count) if sent_count > 0 else None
+    return {
+        "total_cost_7d": total,
+        "sent_7d": sent_count,
+        "avg_cost_per_sent": avg,
+        "per_agent_7d": per_agent,
+        "run_count_7d": int(totals.get("run_count_7d") or 0),
+    }
 
 
 def _pending_drafts(limit: int = 40) -> list[dict[str, Any]]:
@@ -72,10 +118,15 @@ def _pending_drafts(limit: int = 40) -> list[dict[str, Any]]:
 
 
 def _recent_sent(limit: int = 25) -> list[dict[str, Any]]:
+    # Now includes d.cost_usd (what Writer spent on this specific email)
+    # and t.fit_score / t.fit_reason (why Scout picked this person).
     return db.fetch_all(
         """
         SELECT s.sent_at, s.opened_at, s.clicked_at, s.replied_at, s.bounced,
-               d.subject, t.full_name, t.email, t.title, t.company
+               s.signup_user_id,
+               d.subject, d.cost_usd,
+               t.full_name, t.email, t.title, t.company,
+               t.fit_score, t.fit_reason
           FROM outreach_sent s
           JOIN outreach_drafts d ON d.id = s.draft_id
           JOIN targets t ON t.id = s.target_id
@@ -125,14 +176,7 @@ def _recent_insights(limit: int = 20) -> list[dict[str, Any]]:
 
 
 def _scheduler_health() -> dict[str, Any]:
-    """Diagnostic: last scheduler heartbeat + applied migrations.
-
-    Lets remote callers tell whether the scheduler container is actually
-    running (heartbeat recent) or silently hung / in a restart loop
-    (heartbeat stale or missing).
-    """
     out: dict[str, Any] = {}
-    # last heartbeat
     try:
         row = db.fetch_one(
             "SELECT last_beat, EXTRACT(EPOCH FROM (NOW() - last_beat))::int AS age_seconds "
@@ -151,7 +195,6 @@ def _scheduler_health() -> dict[str, Any]:
         out["last_beat"] = None
         out["healthy"] = False
         out["error"] = f"{type(e).__name__}: {e}"
-    # applied migrations
     try:
         rows = db.fetch_all("SELECT name, applied_at FROM _migrations ORDER BY name")
         out["migrations_applied"] = [
@@ -206,7 +249,6 @@ from fastapi.responses import JSONResponse
 
 
 def _funnel_notifications_sent(limit: int = 30) -> list[dict[str, Any]]:
-    """Recent funnel-recovery notifications sent (for Claude's remote visibility)."""
     try:
         return db.fetch_all(
             """
@@ -218,7 +260,6 @@ def _funnel_notifications_sent(limit: int = 30) -> list[dict[str, Any]]:
             (limit,),
         )
     except Exception:
-        # Table may not exist yet before migration 003 runs
         return []
 
 
@@ -240,10 +281,6 @@ def _funnel_counts_by_scenario() -> list[dict[str, Any]]:
 
 @app.get("/api/state", response_class=JSONResponse)
 def api_state(_user: str = Depends(_check_auth)):
-    """Compact JSON of the whole pipeline state. For programmatic/remote inspection.
-
-    All timestamps are ISO-8601 UTC. Lists are bounded for speed.
-    """
     def iso(v):
         if v is None:
             return None
@@ -256,6 +293,7 @@ def api_state(_user: str = Depends(_check_auth)):
         return {k: iso(v) if hasattr(v, "isoformat") else v for k, v in row.items()}
 
     counts = _pipeline_counts()
+    cost_kpis = _cost_kpis_7d()
     runs = [clean(r) for r in _recent_runs(20)]
     scouted = [clean(t) for t in _recent_scouted(20)]
     insights = [clean(i) for i in _recent_insights(20)]
@@ -269,6 +307,16 @@ def api_state(_user: str = Depends(_check_auth)):
         "now_utc": __import__("datetime").datetime.utcnow().isoformat() + "Z",
         "scheduler_health": sched_health,
         "pipeline_counts": counts,
+        "cost_kpis_7d": {
+            "total_cost_7d": cost_kpis["total_cost_7d"],
+            "sent_7d": cost_kpis["sent_7d"],
+            "avg_cost_per_sent": cost_kpis["avg_cost_per_sent"],
+            "run_count_7d": cost_kpis["run_count_7d"],
+            "per_agent_7d": [
+                {"agent": r["agent_name"], "total_cost": float(r["total_cost"] or 0), "runs": int(r["runs"] or 0)}
+                for r in cost_kpis["per_agent_7d"]
+            ],
+        },
         "recent_agent_runs": runs,
         "recent_scouted_targets": scouted,
         "recent_insights": insights,
@@ -284,14 +332,16 @@ def api_state(_user: str = Depends(_check_auth)):
 @app.get("/", response_class=HTMLResponse)
 def index(_user: str = Depends(_check_auth)):
     counts = _pipeline_counts()
+    cost_kpis = _cost_kpis_7d()
     pending = _pending_drafts()
     sent = _recent_sent()
     runs = _recent_runs()
     insights = _recent_insights()
     scouted = _recent_scouted()
 
-    def kpi(label: str, value: Any) -> str:
-        return f"<div class='kpi'><div class='kpi-val'>{value}</div><div class='kpi-lbl'>{label}</div></div>"
+    def kpi(label: str, value: Any, sub: str = "") -> str:
+        sub_html = f"<div class='kpi-sub'>{sub}</div>" if sub else ""
+        return f"<div class='kpi'><div class='kpi-val'>{value}</div><div class='kpi-lbl'>{label}</div>{sub_html}</div>"
 
     def esc(s: Any) -> str:
         if s is None:
@@ -302,79 +352,72 @@ def index(_user: str = Depends(_check_auth)):
     def nl2br(s: str) -> str:
         return esc(s).replace("\n", "<br/>")
 
+    def fmt_money(x) -> str:
+        if x is None:
+            return "-"
+        try:
+            return f"${float(x):.3f}"
+        except Exception:
+            return "-"
+
     def render_draft(d):
         tags = (d.get("tags") or [])
         tag_html = " ".join(f"<span class='tag'>{esc(t)}</span>" for t in tags)
         linkedin = (
-            f"<a href='{esc(d['linkedin_url'])}' target='_blank'>LinkedIn Ã¢ÂÂ</a>"
+            f"<a href='{esc(d['linkedin_url'])}' target='_blank'>LinkedIn &rarr;</a>"
             if d.get("linkedin_url") else ""
         )
         return f"""
 <article class='draft'>
   <div class='draft-head'>
     <div>
-      <strong>{esc(d['full_name'] or 'Ã¢ÂÂ')}</strong>
-      <span class='muted'> ÃÂ· {esc(d.get('title') or '')} @ {esc(d.get('company') or '')}</span>
-      <div class='muted small'>{esc(d.get('email'))} ÃÂ· {esc(d.get('country') or '')} {linkedin}</div>
+      <strong>{esc(d['full_name'] or '')}</strong>
+      <span class='muted'> &middot; {esc(d.get('title') or '')} @ {esc(d.get('company') or '')}</span>
+      <div class='muted small'>{esc(d.get('email'))} &middot; {esc(d.get('country') or '')} {linkedin}</div>
       <div class='tags'>{tag_html}</div>
     </div>
-    <div class='fit'>Fit: <strong>{d.get('fit_score') or 'Ã¢ÂÂ'}</strong>/10
-      <div class='muted small'>{esc(d.get('fit_reason') or '')}</div>
+    <div class='fit'>Fit: <strong>{d.get('fit_score') or '-'}</strong>/10
+      <div class='muted small'><strong>Why Scout picked them:</strong> {esc(d.get('fit_reason') or '')}</div>
     </div>
   </div>
-  <div class='draft-meta muted small'>Why this message: {esc(d.get('rationale') or '')}</div>
+  <div class='draft-meta muted small'><strong>Writer's rationale:</strong> {esc(d.get('rationale') or '')} &middot; cost to draft this: {fmt_money(d.get('cost_usd'))}</div>
   <div class='subject'><strong>Subject:</strong> {esc(d['subject'] or '')}</div>
   <div class='body'>{nl2br(d['body'] or '')}</div>
   <div class='actions'>
     <form method='post' action='/drafts/{d['id']}/approve' style='display:inline'>
-      <button class='btn btn-approve' type='submit'>Ã¢ÂÂ Approve &amp; queue to send</button>
+      <button class='btn btn-approve' type='submit'>Approve &amp; queue to send</button>
     </form>
     <form method='post' action='/drafts/{d['id']}/reject' style='display:inline'>
       <input type='text' name='reason' placeholder='reason (optional)' />
-      <button class='btn btn-reject' type='submit'>Ã¢ÂÂ Reject</button>
+      <button class='btn btn-reject' type='submit'>Reject</button>
     </form>
   </div>
 </article>"""
 
     def render_sent(s):
         signals = []
-        if s.get("opened_at"):  signals.append("<span class='sig ok'>opened</span>")
-        if s.get("clicked_at"): signals.append("<span class='sig ok'>clicked</span>")
-        if s.get("replied_at"): signals.append("<span class='sig ok'>replied</span>")
-        if s.get("bounced"):    signals.append("<span class='sig bad'>bounced</span>")
+        if s.get("opened_at"):      signals.append("<span class='sig ok'>opened</span>")
+        if s.get("clicked_at"):     signals.append("<span class='sig ok'>clicked</span>")
+        if s.get("replied_at"):     signals.append("<span class='sig great'>replied</span>")
+        if s.get("signup_user_id"): signals.append("<span class='sig great'>SIGNED UP</span>")
+        if s.get("bounced"):        signals.append("<span class='sig bad'>bounced</span>")
+        why = esc((s.get("fit_reason") or "")[:140])
         return (
             f"<tr><td>{s['sent_at'].strftime('%m-%d %H:%M')}</td>"
             f"<td>{esc(s['full_name'])}<br/><span class='muted small'>{esc(s['email'])}</span></td>"
-            f"<td>{esc(s['subject'])}</td>"
-            f"<td>{' '.join(signals) or 'Ã¢ÂÂ'}</td></tr>"
+            f"<td>{esc(s['subject'])}<div class='muted small'><strong>Why:</strong> {why}</div></td>"
+            f"<td>{fmt_money(s.get('cost_usd'))}</td>"
+            f"<td>{' '.join(signals) or '-'}</td></tr>"
         )
 
     def render_run(r):
-        cost = f"${(r['cost_usd'] or 0):.3f}"
+        cost = fmt_money(r['cost_usd'])
         return (
             f"<tr><td>{r['started_at'].strftime('%m-%d %H:%M')}</td>"
             f"<td>{esc(r['agent_name'])}</td>"
             f"<td class='status status-{esc(r['status'])}'>{esc(r['status'])}</td>"
             f"<td>{cost}</td>"
             f"<td>{esc((r['summary'] or '')[:160])}</td></tr>"
-        )
-
-    def render_scouted(t):
-        tags = (t.get("tags") or [])
-        tag_html = " ".join(f"<span class='tag'>{esc(tt)}</span>" for tt in tags)
-        linkedin = (
-            f"<a href='{esc(t['linkedin_url'])}' target='_blank'>LinkedIn â</a>"
-            if t.get("linkedin_url") else ""
-        )
-        status_cls = {"new":"status-running","drafted":"status-succeeded","sent":"status-succeeded","rejected":"status-failed"}.get(t.get("status") or "", "")
-        return (
-            f"<tr><td>{t['created_at'].strftime('%m-%d %H:%M')}</td>"
-            f"<td><strong>{esc(t.get('full_name') or 'â')}</strong><br/>"
-            f"<span class='muted small'>{esc(t.get('title') or '')} @ {esc(t.get('company') or '')}</span></td>"
-            f"<td>{esc(t.get('email') or '')}<br/><span class='muted small'>{esc(t.get('country') or '')}</span></td>"
-            f"<td><strong>{t.get('fit_score') or 'â'}</strong>/10<br/><span class='muted small'>{esc((t.get('fit_reason') or '')[:120])}</span><div class='tags'>{tag_html}</div></td>"
-            f"<td class='status {status_cls}'>{esc(t.get('status') or '')}</td>"
-            f"<td>{linkedin}</td></tr>"
         )
 
     def render_insight(i):
@@ -387,12 +430,19 @@ def index(_user: str = Depends(_check_auth)):
             f"<td>{sev}</td></tr>"
         )
 
+    avg_s = fmt_money(cost_kpis["avg_cost_per_sent"]) if cost_kpis["avg_cost_per_sent"] is not None else "-"
+    total_s = fmt_money(cost_kpis["total_cost_7d"])
+    per_agent_html = "<table><thead><tr><th>Agent</th><th>Cost 7d</th><th>Runs 7d</th></tr></thead><tbody>" + "".join(
+        f"<tr><td>{esc(r['agent_name'])}</td><td>{fmt_money(r['total_cost'])}</td><td>{r['runs']}</td></tr>"
+        for r in cost_kpis["per_agent_7d"]
+    ) + "</tbody></table>"
+
     html_doc = f"""<!doctype html>
 <html lang='en'><head><meta charset='utf-8'/>
 <title>CHAQT Agents</title>
 <style>
   :root {{ --bg:#0e1116; --card:#161b22; --border:#2b313a; --text:#e5e9f0;
-          --muted:#8a95a5; --accent:#88b1ff; --ok:#5fc07a; --bad:#ff6b6b; }}
+          --muted:#8a95a5; --accent:#88b1ff; --ok:#5fc07a; --great:#b17bff; --bad:#ff6b6b; }}
   * {{ box-sizing: border-box; }}
   body {{ background:var(--bg); color:var(--text); font:14px/1.5 -apple-system,Segoe UI,Roboto,sans-serif; margin:0; }}
   header {{ padding:20px 28px; border-bottom:1px solid var(--border); display:flex; justify-content:space-between; }}
@@ -401,14 +451,15 @@ def index(_user: str = Depends(_check_auth)):
   section {{ background:var(--card); border:1px solid var(--border); border-radius:10px; margin-bottom:20px; padding:18px; }}
   section h2 {{ margin:0 0 12px 0; font-size:13px; color:var(--muted); text-transform:uppercase; letter-spacing:.08em; }}
 
-  .kpis {{ display:grid; grid-template-columns:repeat(6,1fr); gap:12px; }}
+  .kpis {{ display:grid; grid-template-columns:repeat(7,1fr); gap:12px; }}
   .kpi {{ background:var(--card); padding:14px; border:1px solid var(--border); border-radius:10px; }}
-  .kpi-val {{ font-size:24px; font-weight:600; color:var(--accent); }}
+  .kpi-val {{ font-size:22px; font-weight:600; color:var(--accent); }}
   .kpi-lbl {{ font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; margin-top:4px; }}
+  .kpi-sub {{ font-size:11px; color:var(--muted); margin-top:3px; }}
 
   .draft {{ border:1px solid var(--border); border-radius:8px; padding:14px; margin-bottom:12px; background:#111621; }}
   .draft-head {{ display:flex; justify-content:space-between; gap:16px; margin-bottom:8px; }}
-  .fit {{ text-align:right; min-width:120px; }}
+  .fit {{ text-align:right; min-width:220px; }}
   .draft-meta {{ margin-bottom:8px; padding:8px; background:#0e1116; border-radius:4px; }}
   .subject {{ margin-bottom:8px; }}
   .body {{ padding:12px; background:#0e1116; border-radius:6px; margin-bottom:12px; white-space:pre-wrap; font:13px/1.5 ui-monospace, SFMono-Regular,Menlo,monospace; }}
@@ -431,34 +482,50 @@ def index(_user: str = Depends(_check_auth)):
   .status-running {{ background:rgba(136,177,255,.15); color:var(--accent); }}
   .sig {{ display:inline-block; padding:1px 6px; border-radius:4px; font-size:11px; margin-right:2px; }}
   .sig.ok {{ background:rgba(95,192,122,.15); color:var(--ok); }}
+  .sig.great {{ background:rgba(177,123,255,.20); color:var(--great); font-weight:600; }}
   .sig.bad {{ background:rgba(255,107,107,.15); color:var(--bad); }}
   .sev-5 td, .sev-4 td {{ background:rgba(255,107,107,.05); }}
+  .cost-grid {{ display:grid; grid-template-columns:1fr 1fr; gap:16px; }}
 </style></head>
 <body>
-<header><h1>CHAQT Agents</h1></header>
+<header><h1>CHAQT Agents &middot; stakeholder view</h1></header>
 <main>
 
   <section>
-    <h2>Acquisition pipeline Ã¢ÂÂ last 7 days</h2>
+    <h2>Acquisition pipeline &middot; last 7 days</h2>
     <div class='kpis'>
       {kpi("New targets", counts.get("new_targets",0))}
       {kpi("Pending review", counts.get("pending_drafts",0))}
       {kpi("Approved queue", counts.get("approved_drafts",0))}
       {kpi("Sent 7d", counts.get("sent_7d",0))}
       {kpi("Opened 7d", counts.get("opened_7d",0))}
+      {kpi("Replied 7d", counts.get("replied_7d",0))}
       {kpi("Sign-ups", counts.get("signups",0))}
     </div>
   </section>
 
   <section>
-    <h2>Pending drafts Ã¢ÂÂ approve one by one</h2>
+    <h2>Cost &amp; efficiency &middot; last 7 days</h2>
+    <div class='cost-grid'>
+      <div>
+        <div class='kpis' style='grid-template-columns:1fr 1fr;'>
+          {kpi("Total cost 7d", total_s, "all agent runs")}
+          {kpi("Avg cost / sent email", avg_s, f"over {cost_kpis['sent_7d']} sends")}
+        </div>
+      </div>
+      <div>{per_agent_html}</div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Pending drafts &middot; approve one by one</h2>
     {''.join(render_draft(d) for d in pending) or "<div class='muted'>No pending drafts. Give the Scout + Writer a few minutes to run.</div>"}
   </section>
 
   <section>
-    <h2>Recent sends</h2>
-    <table><thead><tr><th>Sent</th><th>Recipient</th><th>Subject</th><th>Signals</th></tr></thead>
-    <tbody>{''.join(render_sent(s) for s in sent) or "<tr><td colspan=4 class='muted'>no sends yet</td></tr>"}</tbody></table>
+    <h2>Recent sends (with cost, reason &amp; engagement signals)</h2>
+    <table><thead><tr><th>Sent</th><th>Recipient</th><th>Subject &amp; Why</th><th>Cost</th><th>Signals</th></tr></thead>
+    <tbody>{''.join(render_sent(s) for s in sent) or "<tr><td colspan=5 class='muted'>no sends yet</td></tr>"}</tbody></table>
   </section>
 
   <section>
