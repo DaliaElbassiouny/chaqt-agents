@@ -109,12 +109,12 @@ class RepliesWatcherAgent(Agent):
                   FROM outreach_sent s
                   JOIN targets t ON t.id = s.target_id
                  WHERE s.replied_at IS NULL
-                   AND s.sent_at > NOW() - INTERVAL %s
+                   AND s.sent_at > NOW() - make_interval(days => %s)
                    AND lower(t.email) = %s
                  ORDER BY s.sent_at DESC
                  LIMIT 1
                 """,
-                (f"{MATCH_SENT_WITHIN_DAYS} days", email),
+                (MATCH_SENT_WITHIN_DAYS, email),
             )
             if not row:
                 continue
