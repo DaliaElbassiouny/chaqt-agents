@@ -124,6 +124,46 @@ def _recent_insights(limit: int = 20) -> list[dict[str, Any]]:
     )
 
 
+def _scheduler_health() -> dict[str, Any]:
+    """Diagnostic: last scheduler heartbeat + applied migrations.
+
+    Lets remote callers tell whether the scheduler container is actually
+    running (heartbeat recent) or silently hung / in a restart loop
+    (heartbeat stale or missing).
+    """
+    out: dict[str, Any] = {}
+    # last heartbeat
+    try:
+        row = db.fetch_one(
+            "SELECT last_beat, EXTRACT(EPOCH FROM (NOW() - last_beat))::int AS age_seconds "
+            "FROM scheduler_heartbeat WHERE id = 1"
+        )
+        if row:
+            out["last_beat"] = row["last_beat"].isoformat() if row["last_beat"] else None
+            out["age_seconds"] = row["age_seconds"]
+            out["healthy"] = (row["age_seconds"] or 999999) < 600
+        else:
+            out["last_beat"] = None
+            out["age_seconds"] = None
+            out["healthy"] = False
+            out["note"] = "no row (singleton missing)"
+    except Exception as e:
+        out["last_beat"] = None
+        out["healthy"] = False
+        out["error"] = f"{type(e).__name__}: {e}"
+    # applied migrations
+    try:
+        rows = db.fetch_all("SELECT name, applied_at FROM _migrations ORDER BY name")
+        out["migrations_applied"] = [
+            {"name": r["name"], "applied_at": r["applied_at"].isoformat() if r["applied_at"] else None}
+            for r in rows
+        ]
+    except Exception as e:
+        out["migrations_applied"] = []
+        out["migrations_error"] = f"{type(e).__name__}: {e}"
+    return out
+
+
 # ---------- routes ----------
 
 @app.get("/healthz", response_class=HTMLResponse)
@@ -223,9 +263,11 @@ def api_state(_user: str = Depends(_check_auth)):
     sent = [clean(s) for s in _recent_sent(20)]
     funnel_sent = [clean(n) for n in _funnel_notifications_sent(30)]
     funnel_by_scenario = [clean(r) for r in _funnel_counts_by_scenario()]
+    sched_health = _scheduler_health()
 
     return {
         "now_utc": __import__("datetime").datetime.utcnow().isoformat() + "Z",
+        "scheduler_health": sched_health,
         "pipeline_counts": counts,
         "recent_agent_runs": runs,
         "recent_scouted_targets": scouted,
@@ -264,19 +306,19 @@ def index(_user: str = Depends(_check_auth)):
         tags = (d.get("tags") or [])
         tag_html = " ".join(f"<span class='tag'>{esc(t)}</span>" for t in tags)
         linkedin = (
-            f"<a href='{esc(d['linkedin_url'])}' target='_blank'>LinkedIn Ã¢ÂÂ</a>"
+            f"<a href='{esc(d['linkedin_url'])}' target='_blank'>LinkedIn Ã¢ÂÂ</a>"
             if d.get("linkedin_url") else ""
         )
         return f"""
 <article class='draft'>
   <div class='draft-head'>
     <div>
-      <strong>{esc(d['full_name'] or 'Ã¢ÂÂ')}</strong>
-      <span class='muted'> ÃÂ· {esc(d.get('title') or '')} @ {esc(d.get('company') or '')}</span>
-      <div class='muted small'>{esc(d.get('email'))} ÃÂ· {esc(d.get('country') or '')} {linkedin}</div>
+      <strong>{esc(d['full_name'] or 'Ã¢ÂÂ')}</strong>
+      <span class='muted'> ÃÂ· {esc(d.get('title') or '')} @ {esc(d.get('company') or '')}</span>
+      <div class='muted small'>{esc(d.get('email'))} ÃÂ· {esc(d.get('country') or '')} {linkedin}</div>
       <div class='tags'>{tag_html}</div>
     </div>
-    <div class='fit'>Fit: <strong>{d.get('fit_score') or 'Ã¢ÂÂ'}</strong>/10
+    <div class='fit'>Fit: <strong>{d.get('fit_score') or 'Ã¢ÂÂ'}</strong>/10
       <div class='muted small'>{esc(d.get('fit_reason') or '')}</div>
     </div>
   </div>
@@ -285,11 +327,11 @@ def index(_user: str = Depends(_check_auth)):
   <div class='body'>{nl2br(d['body'] or '')}</div>
   <div class='actions'>
     <form method='post' action='/drafts/{d['id']}/approve' style='display:inline'>
-      <button class='btn btn-approve' type='submit'>Ã¢ÂÂ Approve &amp; queue to send</button>
+      <button class='btn btn-approve' type='submit'>Ã¢ÂÂ Approve &amp; queue to send</button>
     </form>
     <form method='post' action='/drafts/{d['id']}/reject' style='display:inline'>
       <input type='text' name='reason' placeholder='reason (optional)' />
-      <button class='btn btn-reject' type='submit'>Ã¢ÂÂ Reject</button>
+      <button class='btn btn-reject' type='submit'>Ã¢ÂÂ Reject</button>
     </form>
   </div>
 </article>"""
@@ -304,7 +346,7 @@ def index(_user: str = Depends(_check_auth)):
             f"<tr><td>{s['sent_at'].strftime('%m-%d %H:%M')}</td>"
             f"<td>{esc(s['full_name'])}<br/><span class='muted small'>{esc(s['email'])}</span></td>"
             f"<td>{esc(s['subject'])}</td>"
-            f"<td>{' '.join(signals) or 'Ã¢ÂÂ'}</td></tr>"
+            f"<td>{' '.join(signals) or 'Ã¢ÂÂ'}</td></tr>"
         )
 
     def render_run(r):
@@ -321,16 +363,16 @@ def index(_user: str = Depends(_check_auth)):
         tags = (t.get("tags") or [])
         tag_html = " ".join(f"<span class='tag'>{esc(tt)}</span>" for tt in tags)
         linkedin = (
-            f"<a href='{esc(t['linkedin_url'])}' target='_blank'>LinkedIn â</a>"
+            f"<a href='{esc(t['linkedin_url'])}' target='_blank'>LinkedIn â</a>"
             if t.get("linkedin_url") else ""
         )
         status_cls = {"new":"status-running","drafted":"status-succeeded","sent":"status-succeeded","rejected":"status-failed"}.get(t.get("status") or "", "")
         return (
             f"<tr><td>{t['created_at'].strftime('%m-%d %H:%M')}</td>"
-            f"<td><strong>{esc(t.get('full_name') or 'â')}</strong><br/>"
+            f"<td><strong>{esc(t.get('full_name') or 'â')}</strong><br/>"
             f"<span class='muted small'>{esc(t.get('title') or '')} @ {esc(t.get('company') or '')}</span></td>"
             f"<td>{esc(t.get('email') or '')}<br/><span class='muted small'>{esc(t.get('country') or '')}</span></td>"
-            f"<td><strong>{t.get('fit_score') or 'â'}</strong>/10<br/><span class='muted small'>{esc((t.get('fit_reason') or '')[:120])}</span><div class='tags'>{tag_html}</div></td>"
+            f"<td><strong>{t.get('fit_score') or 'â'}</strong>/10<br/><span class='muted small'>{esc((t.get('fit_reason') or '')[:120])}</span><div class='tags'>{tag_html}</div></td>"
             f"<td class='status {status_cls}'>{esc(t.get('status') or '')}</td>"
             f"<td>{linkedin}</td></tr>"
         )
@@ -397,7 +439,7 @@ def index(_user: str = Depends(_check_auth)):
 <main>
 
   <section>
-    <h2>Acquisition pipeline Ã¢ÂÂ last 7 days</h2>
+    <h2>Acquisition pipeline Ã¢ÂÂ last 7 days</h2>
     <div class='kpis'>
       {kpi("New targets", counts.get("new_targets",0))}
       {kpi("Pending review", counts.get("pending_drafts",0))}
@@ -409,7 +451,7 @@ def index(_user: str = Depends(_check_auth)):
   </section>
 
   <section>
-    <h2>Pending drafts Ã¢ÂÂ approve one by one</h2>
+    <h2>Pending drafts Ã¢ÂÂ approve one by one</h2>
     {''.join(render_draft(d) for d in pending) or "<div class='muted'>No pending drafts. Give the Scout + Writer a few minutes to run.</div>"}
   </section>
 
