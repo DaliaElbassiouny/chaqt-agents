@@ -17,21 +17,29 @@ import sys
 from agents.cmo.agent import CMOAgent
 from agents.customer_intel.agent import CustomerIntelAgent
 from agents.expert_scout.agent import ExpertScoutAgent
+from agents.funnel_recovery.agent import FunnelRecoveryAgent
+from agents.google_search_scout.agent import GoogleSearchScoutAgent
 from agents.market_intel.agent import MarketIntelAgent
 from agents.outreach_writer.agent import OutreachWriterAgent
+from agents.replies_watcher.agent import RepliesWatcherAgent
 from agents.sender.agent import SenderAgent
-from agents.funnel_recovery.agent import FunnelRecoveryAgent
+from agents.signup_matcher.agent import SignupMatcherAgent
+from agents.website_crawler.agent import WebsiteCrawlerAgent
 from shared.logger import get_logger
 
 
 AGENTS = {
-    "market_intel":    MarketIntelAgent,
-    "customer_intel":  CustomerIntelAgent,
-    "cmo":             CMOAgent,
-    "expert_scout":    ExpertScoutAgent,
-    "outreach_writer": OutreachWriterAgent,
-    "sender":          SenderAgent,
-    "funnel_recovery": FunnelRecoveryAgent,
+    "market_intel":        MarketIntelAgent,
+    "customer_intel":      CustomerIntelAgent,
+    "cmo":                 CMOAgent,
+    "expert_scout":        ExpertScoutAgent,
+    "outreach_writer":     OutreachWriterAgent,
+    "sender":              SenderAgent,
+    "funnel_recovery":     FunnelRecoveryAgent,
+    "google_search_scout": GoogleSearchScoutAgent,
+    "website_crawler":     WebsiteCrawlerAgent,
+    "replies_watcher":     RepliesWatcherAgent,
+    "signup_matcher":      SignupMatcherAgent,
 }
 
 
@@ -51,7 +59,7 @@ def main() -> int:
         log.exception("run_once.failed", agent=name)
         return 1
     log.info("run_once.ok", agent=name, run_id=run_id)
-    print(f"â {name} run #{run_id} succeeded")
+    print(f"✓ {name} run #{run_id} succeeded")
     return 0
 
 
