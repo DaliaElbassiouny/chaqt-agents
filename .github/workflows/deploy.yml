@@ -28,8 +28,6 @@ jobs:
 
       - name: Sync repo to server
         env:
-          # Token embedded in the URL is the simplest way to auth git over HTTPS
-          # from the server. Short-lived GITHUB_TOKEN, scoped to this repo.
           REPO_URL: "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git"
         run: |
           ssh -o StrictHostKeyChecking=yes "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" \
@@ -41,27 +39,23 @@ jobs:
             git init -q -b main
           fi
 
-          # Always (re-)point origin to the tokenized URL so auth works.
           git remote remove origin 2>/dev/null || true
           git remote add origin "$REPO_URL"
 
           git fetch --depth=1 origin main
           git reset --hard FETCH_HEAD
 
-          # Scrub the token from stored config so it's not left on disk.
           git remote set-url origin "https://github.com/DaliaElbassiouny/chaqt-agents.git"
           EOF
 
       - name: Write .env on server (from repo secrets)
         run: |
-          # Build a .env locally then scp it. This way secrets never pass via logs.
           cat > .env.deploy <<EOF
           CLAUDE_API_KEY=${{ secrets.CLAUDE_API_KEY }}
           CLAUDE_MODEL_STRATEGIC=claude-opus-5-5
           CLAUDE_MODEL_EXECUTION=claude-sonnet-5-5
           CLAUDE_MODEL_LIGHT=claude-haiku-5-5
 
-          # Safety off while we verify agents. Flip to true after a clean test.
           SCHEDULER_CRON_ENABLED=true
 
           CHAQT_API_BASE=https://api.chaqt.com
@@ -84,9 +78,11 @@ jobs:
           WHATSAPP_DALIA_NUMBER=${{ secrets.WHATSAPP_DALIA_NUMBER }}
           WHATSAPP_AHMED_NUMBER=${{ secrets.WHATSAPP_AHMED_NUMBER }}
 
-          # Funnel-recovery test mode: when set, agent only sends to these CHAQT user_ids.
-          # Leave empty in production to let the agent send to every eligible user.
           FUNNEL_RECOVERY_TEST_USER_IDS=${{ secrets.FUNNEL_RECOVERY_TEST_USER_IDS }}
+
+          REAMAZE_BRAND=${{ secrets.REAMAZE_BRAND }}
+          REAMAZE_API_TOKEN=${{ secrets.REAMAZE_API_TOKEN }}
+          REAMAZE_LOGIN_EMAIL=${{ secrets.REAMAZE_LOGIN_EMAIL }}
 
           DASHBOARD_BASIC_AUTH_USER=dalia
           DASHBOARD_BASIC_AUTH_PASS=${{ secrets.DASHBOARD_BASIC_AUTH_PASS }}
@@ -98,13 +94,37 @@ jobs:
               "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}:/opt/chaqt-agents/.env"
           rm -f .env.deploy
 
-      - name: Build & roll stack
+      - name: Build & roll stack (no cache for scheduler and dashboard)
         run: |
+          # Forces a clean rebuild of the scheduler and dashboard images.
+          # Earlier incremental builds were suspected of caching a stale
+          # migrations/ folder, leaving migration 004 out of the running image.
           ssh -o StrictHostKeyChecking=yes "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" bash -s <<'EOF'
           set -euo pipefail
           cd /opt/chaqt-agents
           chmod 600 .env
           docker compose pull || true
-          docker compose up -d --build --remove-orphans
+          docker compose build --no-cache scheduler dashboard
+          docker compose up -d --remove-orphans
           docker compose ps
+          EOF
+
+      - name: Report scheduler + autoheal container state (no log bodies)
+        if: always()
+        run: |
+          # Prints only container STATUS fields (Up / Restarting / Exited /
+          # health) without touching stdout/stderr of the apps, so no secret
+          # ever leaves the server.
+          ssh -o StrictHostKeyChecking=yes "${{ secrets.SSH_USER }}@${{ secrets.SSH_HOST }}" bash -s <<'EOF'
+          set -uo pipefail
+          cd /opt/chaqt-agents
+          echo "=== Waiting 25s for containers to settle ==="
+          sleep 25
+          echo ""
+          echo "=== docker compose ps ==="
+          docker compose ps
+          echo ""
+          echo "=== scheduler container inspect (status + exit code only) ==="
+          docker inspect chaqt-agents-scheduler \
+            --format 'State: {{.State.Status}}  Running:{{.State.Running}}  Restarting:{{.State.Restarting}}  ExitCode:{{.State.ExitCode}}  OOMKilled:{{.State.OOMKilled}}  Health:{{if .State.Health}}{{.State.Health.Status}} (failing:{{.State.Health.FailingStreak}}){{else}}none{{end}}  RestartCount:{{.RestartCount}}'
           EOF
