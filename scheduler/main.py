@@ -40,6 +40,31 @@ from shared.logger import get_logger
 log = get_logger("scheduler")
 
 
+def _ensure_heartbeat_table():
+    """Create the scheduler_heartbeat singleton table if the migration hasn't.
+
+    Idempotent. Run at startup before anything else touches the heartbeat.
+    Belt-and-suspenders in case migration 004 didn't apply for any reason
+    (stale image, cache, etc).
+    """
+    try:
+        db_execute(
+            """
+            CREATE TABLE IF NOT EXISTS scheduler_heartbeat (
+              id        SMALLINT     PRIMARY KEY,
+              last_beat TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+              CONSTRAINT scheduler_heartbeat_singleton CHECK (id = 1)
+            )
+            """
+        )
+        db_execute(
+            "INSERT INTO scheduler_heartbeat (id, last_beat) VALUES (1, NOW()) "
+            "ON CONFLICT (id) DO NOTHING"
+        )
+    except Exception:
+        log.exception("heartbeat_table.ensure_failed")
+
+
 def _write_heartbeat():
     """Update the singleton heartbeat row. Called every minute.
 
@@ -105,7 +130,6 @@ def run_sender():
 def _idle_forever():
     """Keep the container alive so `docker exec` works, without firing anything."""
     log.info("scheduler.idle", reason="SCHEDULER_CRON_ENABLED=false")
-    # Still write heartbeats so the healthcheck doesn't mark us unhealthy.
     stop = False
 
     def _stop(signum, _frame):
@@ -125,16 +149,20 @@ def main():
     try:
         from shared.migrations import run_pending
         n = run_pending()
-        if n:
-            log.info("migrations.applied", count=n)
+        log.info("migrations.result", applied=n)
     except Exception:
         log.exception("migrations.startup_failed")
+
+    # Belt-and-suspenders: ensure heartbeat table exists even if migration
+    # runner skipped it for any reason.
+    _ensure_heartbeat_table()
 
     # First heartbeat as soon as DB is reachable, so the healthcheck
     # passes well before the 10-minute window.
     _write_heartbeat()
 
     cfg = get_config()
+    log.info("scheduler.config", cron_enabled=cfg.scheduler_cron_enabled)
     if not cfg.scheduler_cron_enabled:
         _idle_forever()
         return
@@ -176,7 +204,6 @@ def main():
     )
 
     # --- Acquisition pipeline (24/7 continuous) ---
-    # Scout every 4h — fills DB with fresh targets around the clock.
     scheduler.add_job(
         run_expert_scout,
         CronTrigger(hour="*/4", minute=0),
@@ -184,7 +211,6 @@ def main():
         name="Expert Scout (every 4h, 24/7)",
         max_instances=1, misfire_grace_time=3600,
     )
-    # Writer every hour — picks up new targets as soon as they land.
     scheduler.add_job(
         run_outreach_writer,
         CronTrigger(minute=15),
@@ -192,8 +218,6 @@ def main():
         name="Outreach Writer (every hour, 24/7)",
         max_instances=1, misfire_grace_time=3600,
     )
-    # Funnel recovery — nudges CHAQT users stuck at known drop-off points.
-    # Runs every 2 hours during polite hours (08-22 UTC = 11-01 Cairo).
     scheduler.add_job(
         run_funnel_recovery,
         CronTrigger(hour="8-22/2", minute=25),
@@ -201,7 +225,6 @@ def main():
         name="Funnel Recovery notifications (every 2h, polite hours)",
         max_instances=1, misfire_grace_time=1800,
     )
-    # Sender every 30 min during polite send window (08-20 UTC).
     scheduler.add_job(
         run_sender,
         CronTrigger(hour="8-20", minute="*/30"),
