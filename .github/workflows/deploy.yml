@@ -84,6 +84,10 @@ jobs:
           WHATSAPP_DALIA_NUMBER=${{ secrets.WHATSAPP_DALIA_NUMBER }}
           WHATSAPP_AHMED_NUMBER=${{ secrets.WHATSAPP_AHMED_NUMBER }}
 
+          # Funnel-recovery test mode: when set, agent only sends to these CHAQT user_ids.
+          # Leave empty in production to let the agent send to every eligible user.
+          FUNNEL_RECOVERY_TEST_USER_IDS=${{ secrets.FUNNEL_RECOVERY_TEST_USER_IDS }}
+
           DASHBOARD_BASIC_AUTH_USER=dalia
           DASHBOARD_BASIC_AUTH_PASS=${{ secrets.DASHBOARD_BASIC_AUTH_PASS }}
 
