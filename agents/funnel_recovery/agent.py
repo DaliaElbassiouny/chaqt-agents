@@ -1,4 +1,4 @@
-"""Funnel Recovery Agent — sends in-app notifications to CHAQT users stuck at
+"""Funnel Recovery Agent â sends in-app notifications to CHAQT users stuck at
 known drop-off points in their journey.
 
 Flow per run:
@@ -33,7 +33,7 @@ COOLDOWN_DAYS = 7
 # Hard cap on notifications per run to avoid spiky sends.
 MAX_NOTIFICATIONS_PER_RUN = 300
 
-# Per-scenario cap — don't blast all users in one scenario at once.
+# Per-scenario cap â don't blast all users in one scenario at once.
 MAX_PER_SCENARIO_PER_RUN = 100
 
 
@@ -46,124 +46,114 @@ MAX_PER_SCENARIO_PER_RUN = 100
 # NOTE on PostHog event names: CHAQT's PostHog tracking was rolled out June
 # 2026 and Omar prepared an events PR (login_failed, social_auth_completed,
 # account_verified, etc.). If any event name here doesn't match what actually
-# fires, the query just returns zero rows — safe, no spam.
+# fires, the query just returns zero rows â safe, no spam.
 SCENARIOS = [
+    # 1. Signed up but never logged in (48h). Approved by Ahmed.
     {
-        "key": "login_failed_stuck",
-        "lookback_hours": 48,
-        "title": "Having trouble logging in?",
-        "body": "Looks like your last few sign-ins didn't work. Try 'Forgot password', or switch to Google or Apple sign-in — faster, no password to remember.",
+        "key": "signup_no_login",
+        "title": "Your CHAQT account is ready",
+        "body": "Open the app and add your profile — it takes 2 minutes.",
         "hogql": """
             SELECT distinct_id AS chaqt_user_id
               FROM events
-             WHERE event = 'login_failed'
+             WHERE event = 'user_signed_up'
                AND timestamp > now() - interval 48 hour
                AND distinct_id IS NOT NULL
                AND distinct_id != ''
-          GROUP BY distinct_id
-            HAVING count() >= 2
-             LIMIT 100
-        """,
-    },
-    {
-        "key": "signup_not_verified",
-        "lookback_hours": 72,
-        "title": "One click left to activate your CHAQT account",
-        "body": "You started signing up but didn't verify your email yet. Open the verification email we sent — check spam if you can't find it, or request a new one from the app.",
-        "hogql": """
-            SELECT distinct_id AS chaqt_user_id
-              FROM events
-             WHERE distinct_id IN (
-                     SELECT distinct_id FROM events
-                      WHERE event IN ('signup_started','signup_completed')
-                        AND timestamp > now() - interval 72 hour
-                   )
                AND distinct_id NOT IN (
                      SELECT distinct_id FROM events
-                      WHERE event = 'account_verified'
+                      WHERE event = 'user_signed_in'
+                        AND timestamp > now() - interval 60 day
                    )
           GROUP BY distinct_id
              LIMIT 100
         """,
     },
+    # 2. Logged in but no expert page / group yet (7 days).
     {
-        "key": "profile_empty",
-        "lookback_hours": 168,  # 7 days
-        "title": "Add your profile so clients can find you",
-        "body": "You've got a CHAQT account but your profile is empty. Add a photo, a short bio, and a title — experts with a full profile get far more views.",
+        "key": "login_no_group",
+        "title": "Add your profile in 2 minutes",
+        "body": "Photo, title, bio — then your CHAQT link is ready to share.",
         "hogql": """
             SELECT distinct_id AS chaqt_user_id
               FROM events
-             WHERE event = 'account_verified'
+             WHERE event = 'user_signed_in'
                AND timestamp > now() - interval 168 hour
+               AND distinct_id IS NOT NULL
+               AND distinct_id != ''
                AND distinct_id NOT IN (
                      SELECT distinct_id FROM events
-                      WHERE event IN ('profile_updated','profile_photo_uploaded','bio_updated')
+                      WHERE event = 'group_created'
+                        AND timestamp > now() - interval 60 day
                    )
           GROUP BY distinct_id
              LIMIT 100
         """,
     },
+    # 3. Group created but no offering (chat/call/video) attached yet.
     {
-        "key": "no_offering_created",
-        "lookback_hours": 168,
-        "title": "Create your first service to start earning",
-        "body": "Your profile is ready. Add a chat, a call, or a video session, pick a price, and your CHAQT link will be ready to share.",
+        "key": "group_no_offering",
+        "title": "Add your first service",
+        "body": "Chat, call, or video — set a price and clients can book you.",
         "hogql": """
             SELECT distinct_id AS chaqt_user_id
               FROM events
-             WHERE event IN ('profile_updated','profile_photo_uploaded')
+             WHERE event = 'group_created'
                AND timestamp > now() - interval 168 hour
+               AND distinct_id IS NOT NULL
+               AND distinct_id != ''
                AND distinct_id NOT IN (
                      SELECT distinct_id FROM events
-                      WHERE event IN ('offering_created','service_created')
+                      WHERE event = 'group_offer_created'
+                        AND timestamp > now() - interval 60 day
                    )
           GROUP BY distinct_id
              LIMIT 100
         """,
     },
+    # 4. Started Stripe payout onboarding but didn't finish (7 days).
     {
-        "key": "booking_not_completed",
-        "lookback_hours": 48,
-        "title": "Your booking is still open",
-        "body": "You started a booking a few hours ago and didn't finish. It's 2 clicks to confirm — don't lose your spot.",
+        "key": "payout_not_completed",
+        "title": "Finish payout setup to get paid",
+        "body": "2 minutes left in Settings → Payouts to complete Stripe.",
         "hogql": """
             SELECT distinct_id AS chaqt_user_id
               FROM events
-             WHERE event = 'booking_started'
-               AND timestamp > now() - interval 48 hour
+             WHERE event = 'payout_onboarding_started'
+               AND timestamp > now() - interval 168 hour
                AND distinct_id IS NOT NULL
+               AND distinct_id != ''
                AND distinct_id NOT IN (
                      SELECT distinct_id FROM events
-                      WHERE event IN ('booking_completed','payment_completed')
-                        AND timestamp > now() - interval 48 hour
+                      WHERE event = 'payout_onboarding_completed'
+                        AND timestamp > now() - interval 60 day
                    )
           GROUP BY distinct_id
              LIMIT 100
         """,
     },
+    # 5. Onboarded expert (has a group) but inactive for 14+ days.
     {
-        "key": "browsing_without_booking",
-        "lookback_hours": 48,
-        "title": "Still browsing experts?",
-        "body": "If you have a question, book a quick 10-minute chat with any expert — it's often faster than reading through profiles.",
+        "key": "inactive_14d",
+        "title": "Haven't seen you lately",
+        "body": "Open the app — a small update can bring more bookings.",
         "hogql": """
             SELECT distinct_id AS chaqt_user_id
               FROM events
-             WHERE event = 'expert_page_viewed'
-               AND timestamp > now() - interval 48 hour
+             WHERE event = 'group_created'
+               AND timestamp > now() - interval 60 day
                AND distinct_id IS NOT NULL
+               AND distinct_id != ''
                AND distinct_id NOT IN (
                      SELECT distinct_id FROM events
-                      WHERE event = 'booking_started'
-                        AND timestamp > now() - interval 48 hour
+                      WHERE event IN ('Application Opened', 'user_signed_in', '$screen')
+                        AND timestamp > now() - interval 14 day
                    )
           GROUP BY distinct_id
-            HAVING count() >= 3
              LIMIT 100
         """,
     },
-]
+]]
 
 
 def _recently_notified_user_ids(scenario_key: str) -> set[str]:
