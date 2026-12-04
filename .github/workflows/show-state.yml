@@ -7,6 +7,7 @@ on:
   push:
     tags:
       - 'show-*'
+  workflow_dispatch: {}
 
 concurrency:
   group: show-state
@@ -58,6 +59,17 @@ jobs:
            WHERE d.status = 'pending'
            ORDER BY t.fit_score DESC NULLS LAST, d.created_at DESC
            LIMIT 20;
+          \echo
+          \echo === Last 10 funnel notifications sent ===
+          SELECT id, scenario, chaqt_user_id, sent_at::timestamp(0)
+            FROM funnel_notifications_sent
+           ORDER BY id DESC LIMIT 10;
+          \echo
+          \echo === Last 5 funnel_recovery insights ===
+          SELECT created_at::timestamp(0), headline, body
+            FROM insights
+           WHERE agent_name = 'funnel_recovery'
+           ORDER BY id DESC LIMIT 5;
           \echo
           \echo === Pending draft full texts ===
           \pset format unaligned
