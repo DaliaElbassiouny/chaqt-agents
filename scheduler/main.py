@@ -9,6 +9,12 @@ To run an agent on demand (no cron needed):
     docker compose exec scheduler python -m scheduler.run_once market_intel
     docker compose exec scheduler python -m scheduler.run_once customer_intel
     docker compose exec scheduler python -m scheduler.run_once cmo
+
+Health / self-heal:
+  The scheduler writes a row to `scheduler_heartbeat` every minute.
+  Docker's HEALTHCHECK runs scheduler/healthcheck.py, which marks the
+  container unhealthy if the heartbeat is older than 10 minutes. The
+  `autoheal` container in docker-compose.yml then recreates it.
 """
 from __future__ import annotations
 
@@ -27,10 +33,24 @@ from agents.market_intel.agent import MarketIntelAgent
 from agents.outreach_writer.agent import OutreachWriterAgent
 from agents.sender.agent import SenderAgent
 from shared.config import get_config
+from shared.db import execute as db_execute
 from shared.logger import get_logger
 
 
 log = get_logger("scheduler")
+
+
+def _write_heartbeat():
+    """Update the singleton heartbeat row. Called every minute.
+
+    Wrapped in try/except so a transient DB blip never kills the
+    scheduler loop. The healthcheck has a 10-minute window, which
+    easily absorbs a short Postgres restart.
+    """
+    try:
+        db_execute("UPDATE scheduler_heartbeat SET last_beat = NOW() WHERE id = 1")
+    except Exception:
+        log.exception("heartbeat.failed")
 
 
 def run_market_intel():
@@ -85,6 +105,7 @@ def run_sender():
 def _idle_forever():
     """Keep the container alive so `docker exec` works, without firing anything."""
     log.info("scheduler.idle", reason="SCHEDULER_CRON_ENABLED=false")
+    # Still write heartbeats so the healthcheck doesn't mark us unhealthy.
     stop = False
 
     def _stop(signum, _frame):
@@ -95,6 +116,7 @@ def _idle_forever():
     signal.signal(signal.SIGINT, _stop)
     signal.signal(signal.SIGTERM, _stop)
     while not stop:
+        _write_heartbeat()
         time.sleep(60)
 
 
@@ -108,12 +130,27 @@ def main():
     except Exception:
         log.exception("migrations.startup_failed")
 
+    # First heartbeat as soon as DB is reachable, so the healthcheck
+    # passes well before the 10-minute window.
+    _write_heartbeat()
+
     cfg = get_config()
     if not cfg.scheduler_cron_enabled:
         _idle_forever()
         return
 
     scheduler = BlockingScheduler(timezone="UTC")
+
+    # --- Heartbeat (every minute) ---
+    # Must stay first and never be removed: the container's healthcheck
+    # depends on it.
+    scheduler.add_job(
+        _write_heartbeat,
+        CronTrigger(minute="*"),
+        id="scheduler_heartbeat_1min",
+        name="Scheduler heartbeat (every minute)",
+        max_instances=1, misfire_grace_time=30,
+    )
 
     # --- Analytical layer (weekly) ---
     scheduler.add_job(
@@ -138,8 +175,8 @@ def main():
         max_instances=1, misfire_grace_time=6 * 3600,
     )
 
-    # --- Acquisition pipeline (daily) ---
-    # 08:00 UTC Ã¢ÂÂ scout for ~20 new targets
+    # --- Acquisition pipeline (24/7 continuous) ---
+    # Scout every 4h — fills DB with fresh targets around the clock.
     scheduler.add_job(
         run_expert_scout,
         CronTrigger(hour="*/4", minute=0),
@@ -147,7 +184,7 @@ def main():
         name="Expert Scout (every 4h, 24/7)",
         max_instances=1, misfire_grace_time=3600,
     )
-    # 08:15 UTC Ã¢ÂÂ draft outreach for new targets
+    # Writer every hour — picks up new targets as soon as they land.
     scheduler.add_job(
         run_outreach_writer,
         CronTrigger(minute=15),
@@ -155,7 +192,6 @@ def main():
         name="Outreach Writer (every hour, 24/7)",
         max_instances=1, misfire_grace_time=3600,
     )
-    # Every 2 hours during the day Ã¢ÂÂ send anything Dalia approved
     # Funnel recovery — nudges CHAQT users stuck at known drop-off points.
     # Runs every 2 hours during polite hours (08-22 UTC = 11-01 Cairo).
     scheduler.add_job(
@@ -165,7 +201,7 @@ def main():
         name="Funnel Recovery notifications (every 2h, polite hours)",
         max_instances=1, misfire_grace_time=1800,
     )
-
+    # Sender every 30 min during polite send window (08-20 UTC).
     scheduler.add_job(
         run_sender,
         CronTrigger(hour="8-20", minute="*/30"),
