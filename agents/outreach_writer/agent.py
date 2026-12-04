@@ -1,8 +1,14 @@
-"""Outreach Writer Agent Ã¢ÂÂ turns scouted targets into personalized emails.
+"""Outreach Writer Agent - turns scouted targets into personalized emails.
 
 Pulls targets with status='new' that don't yet have a draft, writes a
 personalized cold email for each, and saves them to `outreach_drafts` with
 status='pending' so they appear in the dashboard for human approval.
+
+The CHAQT signature block (sample link, app downloads, founder sign-off) is
+appended by this code AFTER Claude writes the pitch, so it can never be
+dropped by the model - which was happening for sensitive targets like
+therapists where Claude added a compliance caveat and then cut the links
+to stay under the word limit.
 """
 from __future__ import annotations
 
@@ -16,20 +22,34 @@ from shared.agent_base import Agent
 from shared.config import get_config
 
 
+SIGNATURE_BLOCK = """
+
+A live example of a CHAQT expert page:
+https://app.chaqt.com/@ahmedalkiremli
+
+Download the CHAQT app:
+iOS: https://apps.apple.com/app/chaqt/id6743349098
+Android: https://play.google.com/store/apps/details?id=com.chaqtapp
+
+Ahmed Al Kiremli
+Founder, CHAQT
+https://chaqt.com"""
+
+
 SYSTEM_PROMPT = """You write cold outreach emails on behalf of CHAQT (chaqt.com).
 
 CHAQT is one link that replaces the stack experts cobble together to sell
 their time: Topmate (for paid chat), Calendly (for booking), Stripe (for
 payment), Zoom (for the call). With CHAQT, clients land on ONE page, pick
-chat / voice call / video session, pay, and the booking is set — all without
+chat / voice call / video session, pay, and the booking is set, all without
 the expert gluing four tools together.
 
 Who you're writing to: independent experts in the US, Canada, UK, or
-Australia — coaches, therapists, nutritionists, financial advisors,
-consultants — who already sell 1:1 time or clearly could.
+Australia. Coaches, therapists, nutritionists, financial advisors,
+consultants who already sell 1:1 time or clearly could.
 
 The pitch in one sentence: "Stop stitching Topmate + Calendly + Stripe +
-Zoom — one link does all of it, with a lower platform fee than Topmate."
+Zoom. One link does all of it, with a lower platform fee than Topmate."
 
 Write a single cold email in ENGLISH. (These targets are US/Canada/UK/AU, so
 Arabic never applies here.)
@@ -37,7 +57,7 @@ Arabic never applies here.)
 Rules:
   - Short. Under 130 words in the body. People scan.
   - Personal first line that references something specific from their profile
-    (title, company, visible focus). Do NOT make things up — if you don't have
+    (title, company, visible focus). Do NOT make things up - if you don't have
     something specific to reference, say what caught your eye about their role.
   - Lead with the ALL-IN-ONE angle by default (chat + call + booking +
     payment in one link). Only fall back to "lower fees" if the profile hints
@@ -50,22 +70,14 @@ Rules:
     finds you well". Human, direct, specific.
   - Subject line: concrete and specific to them. Not "Opportunity for you".
 
-REQUIRED FORMAT — every email ends with this exact block, verbatim, after
-the body text (separated by one blank line):
-
-A live example of a CHAQT expert page:
-https://app.chaqt.com/@ahmedalkiremli
-
-Download the CHAQT app:
-iOS — https://apps.apple.com/app/chaqt/id6743349098
-Android — https://play.google.com/store/apps/details?id=com.chaqtapp
-
-Ahmed Al Kiremli
-Founder, CHAQT
-https://chaqt.com
+DO NOT include any signature, sample links, app download links, or sign-off
+in your output. The system appends a standard CHAQT signature block after
+your body automatically. Just write the pitch and end with your CTA
+sentence (e.g. "Want me to set up your CHAQT page for free?") - nothing
+after that.
 
 Include one short rationale line for the human reviewer explaining WHY
-this message for THIS person — this is NOT part of the email.
+this message for THIS person - this is NOT part of the email.
 
 You MUST call the `emit_email` tool exactly once with the email content.
 Do not reply with plain text."""
@@ -83,12 +95,17 @@ EMIT_EMAIL_TOOL = {
             },
             "body": {
                 "type": "string",
-                "description": "Email body, plain text (use \\n\\n for paragraph breaks). Under 110 words.",
+                "description": (
+                    "Email body, plain text (use \\n\\n for paragraph breaks). "
+                    "Under 130 words. The pitch only - do NOT include any "
+                    "signature, sample links, or sign-off. Those are appended "
+                    "by the system automatically."
+                ),
             },
             "language": {
                 "type": "string",
                 "enum": ["en"],
-                "description": "Always 'en' Ã¢ÂÂ all current targets are English-speaking (US/CA/UK/AU).",
+                "description": "Always 'en'. All current targets are US/CA/UK/AU.",
             },
             "rationale": {
                 "type": "string",
@@ -145,6 +162,12 @@ def _extract_tool_use(result) -> dict[str, Any] | None:
     return None
 
 
+def _append_signature(pitch_body: str) -> str:
+    """Attach the standard CHAQT signature block to the pitch."""
+    pitch = (pitch_body or "").rstrip()
+    return pitch + SIGNATURE_BLOCK
+
+
 class OutreachWriterAgent(Agent):
     name = "outreach_writer"
 
@@ -191,7 +214,6 @@ class OutreachWriterAgent(Agent):
                 continue
 
             parsed = _extract_tool_use(result)
-            # Fallback: try to parse plain-text JSON if tool_use missing
             if not parsed:
                 parsed = _safe_json_parse(result.text)
 
@@ -204,6 +226,8 @@ class OutreachWriterAgent(Agent):
                 )
                 continue
 
+            full_body = _append_signature(parsed["body"])
+
             try:
                 db.execute(
                     """
@@ -214,7 +238,7 @@ class OutreachWriterAgent(Agent):
                     (
                         t["id"],
                         (parsed.get("subject") or "")[:300],
-                        parsed["body"],
+                        full_body,
                         parsed.get("rationale"),
                         result.model,
                         result.cost_usd,
@@ -265,7 +289,6 @@ def _safe_json_parse(text: str) -> dict[str, Any] | None:
         text = text.strip()
         if text.endswith("```"):
             text = text[:-3].strip()
-    # Strip control characters that break json.loads on raw responses
     text = _CONTROL_CHARS_RE.sub("", text)
     try:
         return json.loads(text)
