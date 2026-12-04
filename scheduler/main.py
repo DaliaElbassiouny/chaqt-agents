@@ -23,11 +23,13 @@ from agents.cmo.agent import CMOAgent
 from agents.customer_intel.agent import CustomerIntelAgent
 from agents.expert_scout.agent import ExpertScoutAgent
 from agents.funnel_recovery.agent import FunnelRecoveryAgent
+from agents.google_search_scout.agent import GoogleSearchScoutAgent
 from agents.market_intel.agent import MarketIntelAgent
 from agents.outreach_writer.agent import OutreachWriterAgent
 from agents.replies_watcher.agent import RepliesWatcherAgent
 from agents.sender.agent import SenderAgent
 from agents.signup_matcher.agent import SignupMatcherAgent
+from agents.website_crawler.agent import WebsiteCrawlerAgent
 from shared.config import get_config
 from shared.db import execute as db_execute
 from shared.logger import get_logger
@@ -107,6 +109,16 @@ def run_signup_matcher():
     except Exception: log.exception("signup_matcher.unhandled")
 
 
+def run_google_search_scout():
+    try: GoogleSearchScoutAgent().execute()
+    except Exception: log.exception("google_search_scout.unhandled")
+
+
+def run_website_crawler():
+    try: WebsiteCrawlerAgent().execute()
+    except Exception: log.exception("website_crawler.unhandled")
+
+
 def _idle_forever():
     log.info("scheduler.idle", reason="SCHEDULER_CRON_ENABLED=false")
     stop = False
@@ -180,7 +192,7 @@ def main():
                       id="sender_30min_daytime", name="Sender (every 30 min, polite)",
                       max_instances=1, misfire_grace_time=1800)
 
-    # --- Feedback loop (new) ---
+    # --- Feedback loop ---
     # Reply watcher: check Reamaze every 10 minutes for new replies.
     scheduler.add_job(run_replies_watcher,
                       CronTrigger(minute="*/10"),
@@ -193,6 +205,20 @@ def main():
                       id="signup_matcher_30min",
                       name="Signup Matcher (PostHog, every 30 min)",
                       max_instances=1, misfire_grace_time=600)
+
+    # --- Free-scout pipeline (parallel to Apollo) ---
+    # Google Search Scout: every 6 hours, ~50 s per run — polite.
+    scheduler.add_job(run_google_search_scout,
+                      CronTrigger(hour="*/6", minute=45),
+                      id="google_search_scout_6h",
+                      name="Google Search Scout (DuckDuckGo, every 6h)",
+                      max_instances=1, misfire_grace_time=1800)
+    # Website Crawler: every 2 hours, pulls pending URLs and extracts.
+    scheduler.add_job(run_website_crawler,
+                      CronTrigger(hour="*/2", minute=50),
+                      id="website_crawler_2h",
+                      name="Website Crawler (pending URLs, every 2h)",
+                      max_instances=1, misfire_grace_time=1800)
 
     def shutdown(signum, _frame):
         log.info("scheduler.shutdown", signal=signum)
