@@ -164,7 +164,7 @@ def _extract_tool_use(result) -> dict[str, Any] | None:
 
 def _append_signature(pitch_body: str) -> str:
     """Attach the standard CHAQT signature block to the pitch."""
-    pitch = (pitch_body or "").rstrip()
+    pitch = (pitch_body or "").replace(chr(92) + "n", chr(10)).rstrip()
     return pitch + SIGNATURE_BLOCK
 
 
