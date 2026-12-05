@@ -135,7 +135,7 @@ class ExpertScoutAgent(Agent):
     searches_per_run = 2
 
     # Apollo credits are finite â cap the batch
-    per_page = 25
+    per_page = 50
 
     # Hard cap on enrichment credits per run â protects the Apollo budget.
     # At 10 cap Ã ~1 run/day = 10 credits/day = 2700+ days of runway on her
