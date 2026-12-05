@@ -209,6 +209,23 @@ class ExpertScoutAgent(Agent):
                 self.log.info("scout.all_dupes", idx=idx)
                 continue
 
+            # EMAIL AVAILABILITY FILTER: Apollo's search response tells us
+            # upfront if a person has an email in their DB. Skip the ones
+            # who don't - enriching them burns a credit and returns nothing.
+            try:
+                before = len(people)
+                people = [p for p in people if p.get("has_email")]
+                skipped_no_email = before - len(people)
+                self.log.info("scout.email_filter", idx=idx,
+                              before=before, after=len(people),
+                              skipped_no_email=skipped_no_email)
+            except Exception:
+                self.log.exception("scout.email_filter_failed", idx=idx)
+
+            if not people:
+                self.log.info("scout.no_people_with_email", idx=idx)
+                continue
+
             # Compact the people payload before sending to Claude.
             compact = []
             for p in people:
