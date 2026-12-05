@@ -132,10 +132,10 @@ class ExpertScoutAgent(Agent):
     # How many ICP search slices we run per invocation.
     # 2 means ~20 candidates scored per run, and we rotate through the 5 ICP
     # slices every ~3 runs so we don't keep hitting the same people.
-    searches_per_run = 3
+    searches_per_run = 2
 
     # Apollo credits are finite â cap the batch
-    per_page = 10
+    per_page = 25
 
     # Hard cap on enrichment credits per run â protects the Apollo budget.
     # At 10 cap Ã ~1 run/day = 10 credits/day = 2700+ days of runway on her
@@ -160,13 +160,18 @@ class ExpertScoutAgent(Agent):
             query = ICP_SEARCHES[idx]
             self.log.info("scout.search", idx=idx, query=query)
 
+            # Per-slice page cursor: advance each run so we see new people
+            page_key = f"apollo_page_slice_{idx}"
+            page = int(self.read_memory(page_key, default=1) or 1)
             try:
                 api = apollo_client.mixed_people_search(
-                    per_page=self.per_page, page=1, **query
+                    per_page=self.per_page, page=page, **query
                 )
             except Exception:
-                self.log.exception("scout.apollo_failed", idx=idx)
+                self.log.exception("scout.apollo_failed", idx=idx, page=page)
                 continue
+            # Advance cursor for next run (wrap around at page 20)
+            self.write_memory(page_key, (page % 20) + 1)
             last_api_result = api
 
             # Apollo returns results under either 'people' or 'contacts' depending
@@ -181,6 +186,27 @@ class ExpertScoutAgent(Agent):
                 pagination=api.get("pagination"),
             )
             if not people:
+                continue
+
+            # DEDUP BEFORE SPENDING CREDITS: check which Apollo IDs are
+            # already in our targets DB and skip those entirely. This
+            # prevents wasting enrichment credits on people we already have.
+            try:
+                ids_in_batch = [p.get("id") for p in people if p.get("id")]
+                existing_rows = db.fetch_all(
+                    "SELECT external_id FROM targets WHERE external_id = ANY(%s)",
+                    (ids_in_batch,),
+                ) if ids_in_batch else []
+                existing_ids = {r["external_id"] for r in existing_rows}
+                before = len(people)
+                people = [p for p in people if p.get("id") not in existing_ids]
+                self.log.info("scout.dedup", idx=idx, before=before,
+                              after=len(people), skipped=before - len(people))
+            except Exception:
+                self.log.exception("scout.dedup_failed", idx=idx)
+
+            if not people:
+                self.log.info("scout.all_dupes", idx=idx)
                 continue
 
             # Compact the people payload before sending to Claude.
