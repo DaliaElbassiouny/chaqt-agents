@@ -25,16 +25,31 @@ from shared.web_search import DuckDuckGoClient, WebSearchError
 
 
 DEFAULT_QUERIES = [
-    '"life coach" "work with me" "accepting new clients"',
-    '"business coach" "book a discovery call" -site:linkedin.com',
-    '"career coach" "coaching package" -site:indeed.com',
-    '"mindset coach" "1:1 coaching" -site:linkedin.com',
+    '"life coach" "accepting clients"',
+    '"life coach" "work with me"',
+    '"life coach" "book a call"',
+    '"business coach" "book a discovery call"',
+    '"business coach" "coaching packages"',
+    '"career coach" "coaching package"',
+    '"career coach" "work with me"',
+    '"mindset coach" "1:1 coaching"',
     '"relationship coach" "book a call"',
-    '"executive coach" "coaching packages"',
-    '"health coach" "accepting new clients"',
+    '"executive coach" "coaching package"',
+    '"health coach" "accepting clients"',
     '"wellness coach" "work with me"',
     '"confidence coach" "book a call"',
     '"leadership coach" "coaching programs"',
+    '"ADHD coach" "work with me"',
+    '"anxiety coach" "book a session"',
+    '"nutrition coach" "work with me"',
+    '"financial coach" "coaching services"',
+    '"spiritual coach" "work with me"',
+    '"parenting coach" "accepting clients"',
+    '"relationship therapist" "accepting clients"',
+    '"psychotherapist" "accepting new clients"',
+    '"family lawyer" "free consultation"',
+    '"immigration lawyer" "book a consultation"',
+    '"business lawyer" "free consultation"',
 ]
 
 # Domains we DON'T want to scrape (locked, ToS-hostile, or irrelevant)
