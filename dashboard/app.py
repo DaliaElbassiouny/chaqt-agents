@@ -227,6 +227,20 @@ def approve_draft(draft_id: int, user: str = Depends(_check_auth)):
     return RedirectResponse(url="/", status_code=303)
 
 
+@app.post("/drafts/approve_all")
+def approve_all_drafts(user: str = Depends(_check_auth)):
+    """Approve every pending draft in one shot."""
+    db.execute(
+        """
+        UPDATE outreach_drafts
+           SET status='approved', approved_by=%s, approved_at=NOW()
+         WHERE status='pending'
+        """,
+        (user,),
+    )
+    return RedirectResponse(url="/", status_code=303)
+
+
 @app.post("/drafts/{draft_id}/reject")
 def reject_draft(
     draft_id: int,
@@ -518,7 +532,16 @@ def index(_user: str = Depends(_check_auth)):
   </section>
 
   <section>
-    <h2>Pending drafts &middot; approve one by one</h2>
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+      <h2 style="margin:0;">Pending drafts &middot; {counts.get("pending_drafts",0)} waiting</h2>
+      <form method='post' action='/drafts/approve_all' style='margin:0'
+            onsubmit='return confirm("Approve ALL {counts.get("pending_drafts",0)} pending drafts? This will queue them all to send.");'>
+        <button class='btn btn-approve' type='submit'
+                {"disabled" if not counts.get("pending_drafts",0) else ""}>
+          &#10003; Approve ALL pending
+        </button>
+      </form>
+    </div>
     {''.join(render_draft(d) for d in pending) or "<div class='muted'>No pending drafts. Give the Scout + Writer a few minutes to run.</div>"}
   </section>
 
