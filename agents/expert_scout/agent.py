@@ -159,7 +159,7 @@ class ExpertScoutAgent(Agent):
 
     # Hard daily cap across ALL runs in the same UTC day.
     # 6 runs x 5 avg = 30 credit/day -> 900/month from 4000 Apollo budget.
-    max_enrichments_per_day = 30
+    max_enrichments_per_day = 100
 
     # Fit score required to spend an Apollo enrichment credit. Raised from 7
     # to 8 so we only pay for the clearly-strong candidates.

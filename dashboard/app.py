@@ -117,15 +117,15 @@ def _pending_drafts(limit: int = 40) -> list[dict[str, Any]]:
     )
 
 
-def _recent_sent(limit: int = 25) -> list[dict[str, Any]]:
-    # Now includes d.cost_usd (what Writer spent on this specific email)
-    # and t.fit_score / t.fit_reason (why Scout picked this person).
+def _recent_sent(limit: int = 50) -> list[dict[str, Any]]:
+    # Includes full body + Writer rationale so the dashboard can show exactly
+    # what went out (auto-approve mode: no manual review step).
     return db.fetch_all(
         """
         SELECT s.sent_at, s.opened_at, s.clicked_at, s.replied_at, s.bounced,
                s.signup_user_id,
-               d.subject, d.cost_usd,
-               t.full_name, t.email, t.title, t.company,
+               d.subject, d.body, d.rationale, d.cost_usd,
+               t.full_name, t.email, t.title, t.company, t.linkedin_url,
                t.fit_score, t.fit_reason
           FROM outreach_sent s
           JOIN outreach_drafts d ON d.id = s.draft_id
@@ -135,6 +135,27 @@ def _recent_sent(limit: int = 25) -> list[dict[str, Any]]:
         """,
         (limit,),
     )
+
+
+def _sent_counts() -> dict[str, int]:
+    """Totals of outbound emails for the Recent sends header and KPIs."""
+    row = db.fetch_one(
+        """
+        SELECT
+          COUNT(*) FILTER (WHERE s.sent_at > NOW() - INTERVAL '24 hours') AS sent_24h,
+          COUNT(*) FILTER (WHERE s.sent_at > NOW() - INTERVAL '7 days')  AS sent_7d,
+          COUNT(*) FILTER (WHERE s.sent_at > NOW() - INTERVAL '30 days') AS sent_30d,
+          COUNT(*) AS sent_all_time,
+          COUNT(*) FILTER (WHERE s.sent_at > NOW() - INTERVAL '24 hours'
+                            AND d.approved_by = 'auto') AS auto_sent_24h,
+          COUNT(*) FILTER (WHERE s.sent_at > NOW() - INTERVAL '7 days'
+                            AND d.approved_by = 'auto') AS auto_sent_7d,
+          COUNT(*) FILTER (WHERE d.approved_by = 'auto') AS auto_sent_all_time
+          FROM outreach_sent s
+          JOIN outreach_drafts d ON d.id = s.draft_id
+        """
+    )
+    return row or {}
 
 
 def _recent_runs(limit: int = 15) -> list[dict[str, Any]]:
@@ -349,6 +370,7 @@ def index(_user: str = Depends(_check_auth)):
     cost_kpis = _cost_kpis_7d()
     pending = _pending_drafts()
     sent = _recent_sent()
+    sent_counts = _sent_counts()
     runs = _recent_runs()
     insights = _recent_insights()
     scouted = _recent_scouted()
@@ -416,10 +438,27 @@ def index(_user: str = Depends(_check_auth)):
         if s.get("signup_user_id"): signals.append("<span class='sig great'>SIGNED UP</span>")
         if s.get("bounced"):        signals.append("<span class='sig bad'>bounced</span>")
         why = esc((s.get("fit_reason") or "")[:140])
+        body_html = nl2br(s.get("body") or "")
+        rationale = esc(s.get("rationale") or "")
+        linkedin = (
+            f"<br/><a href='{esc(s['linkedin_url'])}' target='_blank' class='small'>LinkedIn &rarr;</a>"
+            if s.get("linkedin_url") else ""
+        )
+        rationale_html = (
+            f"<div class='muted small' style='margin-top:4px;'><strong>Writer rationale:</strong> {rationale}</div>"
+            if rationale else ""
+        )
         return (
             f"<tr><td>{s['sent_at'].strftime('%m-%d %H:%M')}</td>"
-            f"<td>{esc(s['full_name'])}<br/><span class='muted small'>{esc(s['email'])}</span></td>"
-            f"<td>{esc(s['subject'])}<div class='muted small'><strong>Why:</strong> {why}</div></td>"
+            f"<td>{esc(s['full_name'])}<br/><span class='muted small'>{esc(s['email'])}</span>{linkedin}</td>"
+            f"<td><strong>{esc(s['subject'])}</strong>"
+            f"<details style='margin-top:6px;'>"
+            f"<summary style='cursor:pointer;color:var(--accent);font-size:12px;'>&#9662; Show full email body</summary>"
+            f"<div class='sent-body'>{body_html}</div>"
+            f"<div class='muted small' style='margin-top:6px;'><strong>Why Scout picked them:</strong> {why}</div>"
+            f"{rationale_html}"
+            f"</details>"
+            f"</td>"
             f"<td>{fmt_money(s.get('cost_usd'))}</td>"
             f"<td>{' '.join(signals) or '-'}</td></tr>"
         )
@@ -465,7 +504,10 @@ def index(_user: str = Depends(_check_auth)):
   section {{ background:var(--card); border:1px solid var(--border); border-radius:10px; margin-bottom:20px; padding:18px; }}
   section h2 {{ margin:0 0 12px 0; font-size:13px; color:var(--muted); text-transform:uppercase; letter-spacing:.08em; }}
 
-  .kpis {{ display:grid; grid-template-columns:repeat(7,1fr); gap:12px; }}
+  .kpis {{ display:grid; grid-template-columns:repeat(8,1fr); gap:12px; }}
+  .sent-body {{ padding:10px; background:#0e1116; border-radius:6px; margin-top:6px; white-space:pre-wrap; font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace; color:#c5cad3; }}
+  details summary {{ list-style:none; outline:none; }}
+  details summary::-webkit-details-marker {{ display:none; }}
   .kpi {{ background:var(--card); padding:14px; border:1px solid var(--border); border-radius:10px; }}
   .kpi-val {{ font-size:22px; font-weight:600; color:var(--accent); }}
   .kpi-lbl {{ font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.06em; margin-top:4px; }}
@@ -511,6 +553,7 @@ def index(_user: str = Depends(_check_auth)):
       {kpi("New targets", counts.get("new_targets",0))}
       {kpi("Pending review", counts.get("pending_drafts",0))}
       {kpi("Approved queue", counts.get("approved_drafts",0))}
+      {kpi("Auto-sent 24h", sent_counts.get("auto_sent_24h",0), "no manual approval")}
       {kpi("Sent 7d", counts.get("sent_7d",0))}
       {kpi("Opened 7d", counts.get("opened_7d",0))}
       {kpi("Replied 7d", counts.get("replied_7d",0))}
@@ -546,7 +589,7 @@ def index(_user: str = Depends(_check_auth)):
   </section>
 
   <section>
-    <h2>Recent sends (with cost, reason &amp; engagement signals)</h2>
+    <h2>Recent sends &middot; <span style='color:var(--accent);'>{sent_counts.get('sent_24h',0)} today</span> <span class='muted small'>({sent_counts.get('auto_sent_24h',0)} auto)</span> &middot; {sent_counts.get('sent_7d',0)} last 7d <span class='muted small'>({sent_counts.get('auto_sent_7d',0)} auto)</span> &middot; {sent_counts.get('sent_30d',0)} last 30d &middot; {sent_counts.get('sent_all_time',0)} all time</h2>
     <table><thead><tr><th>Sent</th><th>Recipient</th><th>Subject &amp; Why</th><th>Cost</th><th>Signals</th></tr></thead>
     <tbody>{''.join(render_sent(s) for s in sent) or "<tr><td colspan=5 class='muted'>no sends yet</td></tr>"}</tbody></table>
   </section>
