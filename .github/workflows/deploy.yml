@@ -67,6 +67,7 @@ jobs:
           POSTHOG_API_KEY=${{ secrets.POSTHOG_API_KEY }}
 
           RESEND_API_KEY=${{ secrets.RESEND_API_KEY }}
+          RESEND_READ_API_KEY=${{ secrets.RESEND_READ_API_KEY }}
           RESEND_FROM=hello@mail.chaqt.com
 
           APOLLO_API_KEY=${{ secrets.APOLLO_API_KEY }}

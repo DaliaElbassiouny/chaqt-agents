@@ -35,6 +35,7 @@ class Config(BaseModel):
 
     # Resend
     resend_api_key: str
+    resend_read_api_key: str
     resend_from: str
 
     # Apollo (for Expert Scout)
@@ -78,6 +79,7 @@ def get_config() -> Config:
         posthog_api_key=_env("POSTHOG_API_KEY", required=True),
 
         resend_api_key=_env("RESEND_API_KEY", ""),
+        resend_read_api_key=_env("RESEND_READ_API_KEY", ""),
         resend_from=_env("RESEND_FROM", "hello@mail.chaqt.com"),
 
         apollo_api_key=_env("APOLLO_API_KEY", ""),

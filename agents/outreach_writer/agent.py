@@ -2,7 +2,9 @@
 
 Pulls targets with status='new' that don't yet have a draft, writes a
 personalized cold email for each, and saves them to `outreach_drafts` with
-status='pending' so they appear in the dashboard for human approval.
+status='approved' (auto-approve mode) so the Sender picks them up on the
+next cycle without human review. The dashboard still shows every draft under
+"Recent sends" after they go out.
 
 The CHAQT signature block (sample link, app downloads, founder sign-off) is
 appended by this code AFTER Claude writes the pitch, so it can never be
@@ -217,7 +219,8 @@ class OutreachWriterAgent(Agent):
             if not parsed:
                 parsed = _safe_json_parse(result.text)
 
-            if not parsed or not parsed.get("body"):
+            # Auto-approve guard: reject anything too short or missing
+            if not parsed or not parsed.get("body") or len(parsed.get("body") or "") < 50:
                 self.log.warning(
                     "writer.parse_empty",
                     target_id=t["id"],
@@ -232,8 +235,10 @@ class OutreachWriterAgent(Agent):
                 db.execute(
                     """
                     INSERT INTO outreach_drafts
-                      (target_id, channel, subject, body, rationale, model, cost_usd, status)
-                    VALUES (%s, 'email', %s, %s, %s, %s, %s, 'pending')
+                      (target_id, channel, subject, body, rationale, model, cost_usd,
+                       status, approved_by, approved_at)
+                    VALUES (%s, 'email', %s, %s, %s, %s, %s,
+                            'approved', 'auto', NOW())
                     """,
                     (
                         t["id"],

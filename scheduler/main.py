@@ -21,6 +21,7 @@ from apscheduler.triggers.cron import CronTrigger
 
 from agents.cmo.agent import CMOAgent
 from agents.customer_intel.agent import CustomerIntelAgent
+from agents.engagement_tracker.agent import EngagementTrackerAgent
 from agents.expert_scout.agent import ExpertScoutAgent
 from agents.funnel_recovery.agent import FunnelRecoveryAgent
 from agents.google_search_scout.agent import GoogleSearchScoutAgent
@@ -102,6 +103,11 @@ def run_sender():
 def run_replies_watcher():
     try: RepliesWatcherAgent().execute()
     except Exception: log.exception("replies_watcher.unhandled")
+
+
+def run_engagement_tracker():
+    try: EngagementTrackerAgent().execute()
+    except Exception: log.exception("engagement_tracker.unhandled")
 
 
 def run_signup_matcher():
@@ -204,6 +210,11 @@ def main():
                       CronTrigger(minute="5,35"),
                       id="signup_matcher_30min",
                       name="Signup Matcher (PostHog, every 30 min)",
+                      max_instances=1, misfire_grace_time=600)
+    scheduler.add_job(run_engagement_tracker,
+                      CronTrigger(minute="20,50"),
+                      id="engagement_tracker_30min",
+                      name="Engagement Tracker (Resend opens/clicks, every 30 min)",
                       max_instances=1, misfire_grace_time=600)
 
     # --- Free-scout pipeline (parallel to Apollo) ---
