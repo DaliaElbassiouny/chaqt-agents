@@ -11,6 +11,7 @@ Deduped by email on insert â re-running is safe.
 from __future__ import annotations
 
 import json
+from datetime import date
 from typing import Any
 
 from shared import apollo_client
@@ -73,6 +74,17 @@ ICP_SEARCHES = [
             "United States", "Canada", "United Kingdom", "Australia",
         ],
     },
+    # Specialty coaches / strategists (added 2026-12-16 -- fresh ICP territory)
+    {
+        "person_titles": [
+            "wellness coach", "relationship coach", "business strategist",
+            "sales coach", "writing coach", "transformation coach",
+            "productivity coach",
+        ],
+        "person_locations": [
+            "United States", "Canada", "United Kingdom", "Australia",
+        ],
+    },
 ]
 
 
@@ -82,7 +94,10 @@ CHAQT is a monetization platform where experts share ONE link that covers
 chat, voice calls, video sessions, bookings, and payment â replacing the
 Topmate + Calendly + Stripe + Zoom stack with one simple page. The target
 market is English-speaking Western experts (US, Canada, UK, Australia) who
-already sell 1:1 time or clearly could.
+already sell 1:1 time or clearly could. The TOP priority country is the
+United States -- US-based experts should score 1 point higher than equivalent
+Canadian, UK or Australian candidates (unless there's a strong independent
+signal that justifies parity).
 
 You get a batch of people pulled from Apollo. For each one, decide:
   - fit_score 1-10: how well they match our ICP
@@ -140,7 +155,11 @@ class ExpertScoutAgent(Agent):
     # Hard cap on enrichment credits per run â protects the Apollo budget.
     # At 10 cap Ã ~1 run/day = 10 credits/day = 2700+ days of runway on her
     # current balance. Realistic yield is 3-6 enrichments per run.
-    max_enrichments_per_run = 15
+    max_enrichments_per_run = 8
+
+    # Hard daily cap across ALL runs in the same UTC day.
+    # 6 runs x 5 avg = 30 credit/day -> 900/month from 4000 Apollo budget.
+    max_enrichments_per_day = 30
 
     # Fit score required to spend an Apollo enrichment credit. Raised from 7
     # to 8 so we only pay for the clearly-strong candidates.
@@ -152,6 +171,10 @@ class ExpertScoutAgent(Agent):
         total_inserted = 0
         total_scored = 0
         enriched_count = 0
+
+        # Daily enrichment budget -- persists across runs within a UTC day
+        today_key = f"enriched_today_{date.today().isoformat()}"
+        today_count = int(self.read_memory(today_key, default=0) or 0)
 
         last_api_result: Any = None
         result = None
@@ -171,7 +194,7 @@ class ExpertScoutAgent(Agent):
                 self.log.exception("scout.apollo_failed", idx=idx, page=page)
                 continue
             # Advance cursor for next run (wrap around at page 20)
-            self.write_memory(page_key, (page % 20) + 1)
+            self.write_memory(page_key, (page % 50) + 1)
             last_api_result = api
 
             # Apollo returns results under either 'people' or 'contacts' depending
@@ -276,9 +299,11 @@ class ExpertScoutAgent(Agent):
                 email = (p.get("email") or "").strip() or None
                 # Apollo api_search returns anonymized people with no email.
                 # For strong matches, spend 1 lead credit to enrich by Apollo id.
-                if not email and p.get("id") and enriched_count < self.max_enrichments_per_run:
+                if (not email and p.get("id") and enriched_count < self.max_enrichments_per_run and today_count < self.max_enrichments_per_day):
                     try:
                         enriched_count += 1
+                        today_count += 1
+                        self.write_memory(today_key, today_count)
                         enriched = apollo_client.enrich_person(person_id=p.get("id"))
                         person = enriched.get("person") or {}
                         email = (person.get("email") or "").strip() or None
@@ -347,7 +372,7 @@ class ExpertScoutAgent(Agent):
                 f"added {total_inserted} new targets"
             ),
             body=None,
-            evidence={"source": "expert_scout"},
+            evidence={"source": "expert_scout", "apollo_credits_used": enriched_count},
             severity=1,
         )
         self.log.info(
