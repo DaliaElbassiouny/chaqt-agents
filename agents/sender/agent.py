@@ -89,7 +89,7 @@ class SenderAgent(Agent):
                     subject=d["subject"] or "Hi",
                     text=d["body"] + "\n\n---\nYou received this because we thought CHAQT might be useful for your work. Reply with 'unsubscribe' and we'll remove you immediately.",
                     html=_text_to_html(d["body"]),
-                    reply_to="ahmed@chaqt.com",
+                    reply_to="support@chaqt.com",
                     tags=[{"name": "campaign", "value": "outreach_v1"}],
                 )
                 provider_id = resp.get("id")
