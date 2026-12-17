@@ -186,16 +186,16 @@ def main():
                       id="expert_scout_4h", name="Expert Scout (every 4h, 24/7)",
                       max_instances=1, misfire_grace_time=3600)
     scheduler.add_job(run_outreach_writer,
-                      CronTrigger(minute=15),
-                      id="outreach_writer_hourly", name="Outreach Writer (hourly, 24/7)",
-                      max_instances=1, misfire_grace_time=3600)
+                      CronTrigger(minute="15,45"),
+                      id="outreach_writer_30min", name="Outreach Writer (every 30 min, 24/7)",
+                      max_instances=1, misfire_grace_time=1800)
     scheduler.add_job(run_funnel_recovery,
                       CronTrigger(hour="8-22/2", minute=25),
                       id="funnel_recovery_2h", name="Funnel Recovery (every 2h, polite)",
                       max_instances=1, misfire_grace_time=1800)
     scheduler.add_job(run_sender,
-                      CronTrigger(hour="8-20", minute="*/30"),
-                      id="sender_30min_daytime", name="Sender (every 30 min, polite)",
+                      CronTrigger(hour="6-22", minute="*/30"),
+                      id="sender_30min_daytime", name="Sender (every 30 min, 6-22 UTC)",
                       max_instances=1, misfire_grace_time=1800)
 
     # --- Feedback loop ---

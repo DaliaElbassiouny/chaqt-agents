@@ -19,7 +19,7 @@ from shared.config import get_config
 
 
 # Upper bound per invocation — we spread sends to avoid spam filter patterns
-MAX_PER_RUN = 25
+MAX_PER_RUN = 50
 
 
 def _approved_drafts(limit: int = MAX_PER_RUN) -> list[dict[str, Any]]:
