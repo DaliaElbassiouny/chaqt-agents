@@ -182,8 +182,8 @@ def main():
 
     # --- Acquisition pipeline (24/7 continuous) ---
     scheduler.add_job(run_expert_scout,
-                      CronTrigger(hour="*/4", minute=0),
-                      id="expert_scout_4h", name="Expert Scout (every 4h, 24/7)",
+                      CronTrigger(hour="*/2", minute=0),
+                      id="expert_scout_2h", name="Expert Scout (every 2h, 24/7)",
                       max_instances=1, misfire_grace_time=3600)
     scheduler.add_job(run_outreach_writer,
                       CronTrigger(minute="15,45"),
