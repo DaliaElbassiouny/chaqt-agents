@@ -364,6 +364,109 @@ def api_state(_user: str = Depends(_check_auth)):
     }
 
 
+# -------------------------------------------------------------------
+# Daily report JSON endpoint (consumed by the n8n WhatsApp report workflow).
+# Returns monthly (6 months) + daily (10 days) breakdown of our outreach metrics.
+# -------------------------------------------------------------------
+@app.get("/api/report/daily.json", response_class=JSONResponse)
+def api_report_daily(_user: str = Depends(_check_auth)):
+    from datetime import datetime, timezone
+
+    months_rows = db.fetch_all("""
+        SELECT to_char(date_trunc('month', sent_at), 'Mon YYYY') AS label,
+               date_trunc('month', sent_at)::date AS bucket,
+               COUNT(*)                                           AS sends,
+               COUNT(*) FILTER (WHERE opened_at IS NOT NULL)      AS opens,
+               COUNT(*) FILTER (WHERE clicked_at IS NOT NULL)     AS clicks,
+               COUNT(*) FILTER (WHERE replied_at IS NOT NULL)     AS replies,
+               COUNT(*) FILTER (WHERE signup_user_id IS NOT NULL) AS signups,
+               COUNT(*) FILTER (WHERE bounced)                    AS bounces
+          FROM outreach_sent
+         WHERE sent_at >= date_trunc('month', NOW() - INTERVAL '6 months')
+         GROUP BY date_trunc('month', sent_at)
+         ORDER BY date_trunc('month', sent_at)
+    """)
+    month_costs = db.fetch_all("""
+        SELECT date_trunc('month', started_at)::date AS bucket,
+               COALESCE(SUM(cost_usd), 0) AS cost
+          FROM agent_runs
+         WHERE started_at >= date_trunc('month', NOW() - INTERVAL '6 months')
+         GROUP BY date_trunc('month', started_at)
+    """)
+    month_cost_map = {r["bucket"]: float(r["cost"] or 0) for r in month_costs}
+
+    days_rows = db.fetch_all("""
+        SELECT to_char(sent_at::date, 'Dy DD Mon') AS label,
+               sent_at::date AS bucket,
+               COUNT(*)                                           AS sends,
+               COUNT(*) FILTER (WHERE opened_at IS NOT NULL)      AS opens,
+               COUNT(*) FILTER (WHERE clicked_at IS NOT NULL)     AS clicks,
+               COUNT(*) FILTER (WHERE replied_at IS NOT NULL)     AS replies,
+               COUNT(*) FILTER (WHERE signup_user_id IS NOT NULL) AS signups,
+               COUNT(*) FILTER (WHERE bounced)                    AS bounces
+          FROM outreach_sent
+         WHERE sent_at >= (NOW() - INTERVAL '10 days')::date
+         GROUP BY sent_at::date
+         ORDER BY sent_at::date
+    """)
+    day_costs = db.fetch_all("""
+        SELECT started_at::date AS bucket,
+               COALESCE(SUM(cost_usd), 0) AS cost
+          FROM agent_runs
+         WHERE started_at >= (NOW() - INTERVAL '10 days')::date
+         GROUP BY started_at::date
+    """)
+    day_cost_map = {r["bucket"]: float(r["cost"] or 0) for r in day_costs}
+
+    def _pct(num, den):
+        return round((num / den * 100), 1) if den else 0
+
+    def _build_period(rows, cost_map):
+        labels, sends_s, opens_s, open_pct_s = [], [], [], []
+        click_s, click_pct_s, replies_s, reply_pct_s = [], [], [], []
+        signups_s, signup_pct_s, cost_s, cps_s = [], [], [], []
+        for r in rows:
+            labels.append(r["label"])
+            s = int(r["sends"] or 0)
+            o = int(r["opens"] or 0)
+            c = int(r["clicks"] or 0)
+            rep = int(r["replies"] or 0)
+            su = int(r["signups"] or 0)
+            cost = float(cost_map.get(r["bucket"], 0))
+            sends_s.append(s)
+            opens_s.append(o);   open_pct_s.append(_pct(o, s))
+            click_s.append(c);   click_pct_s.append(_pct(c, s))
+            replies_s.append(rep); reply_pct_s.append(_pct(rep, s))
+            signups_s.append(su); signup_pct_s.append(_pct(su, s))
+            cost_s.append(round(cost, 3))
+            cps_s.append(round((cost / s), 4) if s else 0)
+        return {
+            "labels": labels,
+            "metrics": {
+                "sends": sends_s,
+                "opens": opens_s,  "open_pct": open_pct_s,
+                "clicks": click_s, "click_pct": click_pct_s,
+                "replies": replies_s, "reply_pct": reply_pct_s,
+                "signups": signups_s, "signup_pct": signup_pct_s,
+                "cost_usd": cost_s, "cost_per_send": cps_s,
+            },
+            "totals": {
+                "sends": sum(sends_s), "opens": sum(opens_s),
+                "clicks": sum(click_s), "replies": sum(replies_s),
+                "signups": sum(signups_s),
+                "cost_usd": round(sum(cost_s), 3),
+            },
+        }
+
+    return {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "report_name": "CHAQT Outreach Daily Report",
+        "monthly": _build_period(months_rows, month_cost_map),
+        "daily": _build_period(days_rows, day_cost_map),
+    }
+
+
+
 @app.get("/", response_class=HTMLResponse)
 def index(_user: str = Depends(_check_auth)):
     counts = _pipeline_counts()
