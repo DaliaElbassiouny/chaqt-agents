@@ -49,6 +49,11 @@ jobs:
             encode gzip zstd
             reverse_proxy 127.0.0.1:8081
           }
+
+          waha.daliaqa.com {
+            encode gzip zstd
+            reverse_proxy 127.0.0.1:3001
+          }
           CFG
 
           if sudo caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1; then

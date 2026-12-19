@@ -71,6 +71,25 @@ services:
     ports:
       - "127.0.0.1:8081:8080"
 
+  # WAHA (WhatsApp HTTP API) — lets n8n send WhatsApp messages & files.
+  # Exposed only on loopback; Caddy on the host serves waha.daliaqa.com.
+  # Pair your phone once at the WAHA dashboard, then n8n talks to it over HTTP.
+  waha:
+    image: devlikeapro/waha:latest
+    container_name: chaqt-agents-waha
+    restart: unless-stopped
+    environment:
+      WHATSAPP_API_KEY: ${WAHA_API_KEY}
+      WAHA_LOG_LEVEL: info
+      TZ: UTC
+    volumes:
+      - waha_sessions:/app/.sessions
+      - waha_files:/app/.files
+    ports:
+      - "127.0.0.1:3001:3000"
+    networks:
+      - internal
+
   # Watches ONLY containers with label autoheal=true and `docker restart`s
   # any that go unhealthy. Scoped by AUTOHEAL_CONTAINER_LABEL so it never
   # touches the n8n stack running on the same host.
@@ -95,3 +114,7 @@ networks:
 volumes:
   pgdata:
     name: chaqt-agents_pgdata
+  waha_sessions:
+    name: chaqt-agents_waha_sessions
+  waha_files:
+    name: chaqt-agents_waha_files

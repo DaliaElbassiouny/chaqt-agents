@@ -70,6 +70,8 @@ jobs:
           RESEND_READ_API_KEY=${{ secrets.RESEND_READ_API_KEY }}
           RESEND_FROM=hello@mail.chaqt.com
 
+          WAHA_API_KEY=${{ secrets.WAHA_API_KEY }}
+
           APOLLO_API_KEY=${{ secrets.APOLLO_API_KEY }}
 
           POSTGRES_DB=chaqt_agents
