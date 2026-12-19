@@ -467,6 +467,95 @@ def api_report_daily(_user: str = Depends(_check_auth)):
 
 
 
+@app.get("/api/report/daily.pdf")
+def api_report_daily_pdf(_user: str = Depends(_check_auth)):
+    """Shafea-style PDF daily report: monthly columns + daily columns.
+    Delivered to WhatsApp via the n8n workflow."""
+    from datetime import datetime, timezone
+    from io import BytesIO
+    from fastapi.responses import StreamingResponse
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer
+
+    data = api_report_daily(_user=_user)  # reuse the JSON builder
+    monthly = data["monthly"]
+    daily = data["daily"]
+    generated_at = data["generated_at"]
+
+    def _pct(num, den):
+        return f"{(num / den * 100):.1f}%" if den else "-"
+
+    def _build_rows(section):
+        labels = section["labels"]
+        m = section["metrics"]
+        t = section["totals"]
+        sends_t = t.get("sends") or 0
+        rows = []
+        header = ["Metric", "Total"] + labels
+        rows.append(header)
+        def _row(name, arr, total_v, fmt=str):
+            return [name, fmt(total_v)] + [fmt(v) for v in arr]
+        rows.append(_row("Emails sent", m["sends"], t["sends"]))
+        rows.append(_row("Opened", m["opens"], t["opens"]))
+        rows.append(["Open rate", _pct(t["opens"], sends_t)] + [f"{v:.1f}%" if v else "-" for v in m["open_pct"]])
+        rows.append(_row("Clicks", m["clicks"], t["clicks"]))
+        rows.append(["Click rate", _pct(t["clicks"], sends_t)] + [f"{v:.1f}%" if v else "-" for v in m["click_pct"]])
+        rows.append(_row("Replies", m["replies"], t["replies"]))
+        rows.append(_row("Sign-ups", m["signups"], t["signups"]))
+        rows.append(_row("Cost (USD)", m["cost_usd"], t["cost_usd"], fmt=lambda v: f"${v:.2f}"))
+        return rows
+
+    buf = BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=landscape(A4),
+                            leftMargin=12 * mm, rightMargin=12 * mm,
+                            topMargin=12 * mm, bottomMargin=12 * mm)
+    styles = getSampleStyleSheet()
+    title_style = ParagraphStyle("Title", parent=styles["Title"], fontSize=16, spaceAfter=4)
+    meta_style = ParagraphStyle("Meta", parent=styles["Normal"], fontSize=8, textColor=colors.grey, spaceAfter=10)
+    heading_style = ParagraphStyle("Heading", parent=styles["Heading2"], fontSize=11, spaceBefore=6, spaceAfter=4)
+
+    elements = [
+        Paragraph("CHAQT Marketing Daily Report", title_style),
+        Paragraph(f"Generated {generated_at} UTC", meta_style),
+        Paragraph("Monthly comparison (last 6 months + current MTD)", heading_style),
+    ]
+
+    def _styled_table(rows):
+        tbl = Table(rows, hAlign="LEFT", repeatRows=1)
+        tbl.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1a1a1a")),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, -1), 8),
+            ("ALIGN", (1, 0), (-1, -1), "CENTER"),
+            ("ALIGN", (0, 0), (0, -1), "LEFT"),
+            ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#333333")),
+            ("BACKGROUND", (0, 1), (0, -1), colors.HexColor("#f0f0f0")),
+            ("BACKGROUND", (1, 1), (1, -1), colors.HexColor("#fffbe6")),
+            ("FONTNAME", (0, 1), (1, -1), "Helvetica-Bold"),
+            ("ROWBACKGROUNDS", (2, 1), (-1, -1), [colors.white, colors.HexColor("#fafafa")]),
+        ]))
+        return tbl
+
+    elements.append(_styled_table(_build_rows(monthly)))
+    elements.append(Spacer(1, 8))
+    elements.append(Paragraph("Daily breakdown (last 10 days)", heading_style))
+    elements.append(_styled_table(_build_rows(daily)))
+
+    doc.build(elements)
+    buf.seek(0)
+
+    filename = f"chaqt-report-{generated_at[:10]}.pdf"
+    return StreamingResponse(
+        buf,
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
 @app.get("/", response_class=HTMLResponse)
 def index(_user: str = Depends(_check_auth)):
     counts = _pipeline_counts()
