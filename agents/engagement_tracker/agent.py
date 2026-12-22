@@ -1,13 +1,19 @@
-"""Engagement Tracker Agent -- polls Resend for opens/clicks/bounces and
-updates outreach_sent timestamps.
+"""Engagement Tracker Agent -- polls Resend per-email for opens/clicks/bounces.
 
-Flow per run:
-  1. Pull the most recent 100 emails from Resend API.
-  2. For each one, match by recipient email + sent_at proximity.
-  3. If Resend says opened / clicked / bounced and we do not have it set
-     in outreach_sent, update COALESCE(existing, NOW()).
+For each row in outreach_sent in the last 30 days that is still missing an
+opened_at, clicked_at, or bounced flag, we GET /emails/{provider_message_id}
+from Resend and update based on the current last_event.
 
-Idempotent: every run only sets columns that are still NULL.
+Why not the previous /emails?limit=100 approach?
+  The /emails list endpoint returns only the 100 most recent emails sent on
+  the account. Sends from early December had already aged out of that window
+  before this agent went live, so their opens never got captured. That is why
+  the monthly open-rate in the PDF report looked lower than the daily rate.
+
+This per-ID approach catches every send in the 30-day window regardless of
+how many sends have happened since. It is idempotent: once opened_at or
+clicked_at is set, the row is skipped on future runs.
+
 Safe: READ-only on Resend. Nothing is posted back.
 Needs a Resend Full-access API key in RESEND_READ_API_KEY (the default
 RESEND_API_KEY is send-only and cannot read /emails).
@@ -15,6 +21,7 @@ RESEND_API_KEY is send-only and cannot read /emails).
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 import httpx
@@ -26,7 +33,8 @@ from shared.config import get_config
 
 
 MATCH_SENT_WITHIN_DAYS = 30
-BATCH_LIMIT = 100
+PER_REQUEST_SLEEP_S = 0.15
+MAX_CHECKS_PER_RUN = 400
 
 
 class EngagementTrackerAgent(Agent):
@@ -44,95 +52,89 @@ class EngagementTrackerAgent(Agent):
                 cost_usd=0.0, model="(no-model/engagement_tracker)", raw=None,
             )
 
-        try:
-            resp = httpx.get(
-                "https://api.resend.com/emails",
-                params={"limit": BATCH_LIMIT},
-                headers={"Authorization": f"Bearer {api_key}"},
-                timeout=30.0,
-            )
-            resp.raise_for_status()
-        except Exception as e:
-            self.log.warning("engagement_tracker.resend_failed", error=str(e))
-            return ClaudeResult(
-                text=json.dumps({"skipped": True, "reason": f"resend error: {e}"}),
-                input_tokens=0, output_tokens=0,
-                cache_read_tokens=0, cache_creation_tokens=0,
-                cost_usd=0.0, model="(no-model/engagement_tracker)", raw=None,
-            )
-
-        payload: Any = resp.json()
-        emails = payload.get("data", []) if isinstance(payload, dict) else []
+        rows = db.fetch_all(
+            """
+            SELECT id, provider_message_id, opened_at, clicked_at, bounced
+              FROM outreach_sent
+             WHERE sent_at > NOW() - make_interval(days => %s)
+               AND provider_message_id IS NOT NULL
+               AND (opened_at IS NULL
+                    OR clicked_at IS NULL
+                    OR bounced IS NULL
+                    OR bounced = FALSE)
+             ORDER BY sent_at DESC
+             LIMIT %s
+            """,
+            (MATCH_SENT_WITHIN_DAYS, MAX_CHECKS_PER_RUN),
+        )
 
         scanned = 0
         new_opens = 0
         new_clicks = 0
         new_bounces = 0
+        fetch_errors = 0
 
-        for em in emails:
-            scanned += 1
-            to_list = em.get("to") or []
-            if isinstance(to_list, list):
-                recipient = (to_list[0] if to_list else "").strip().lower()
-            else:
-                recipient = str(to_list).strip().lower()
-            if not recipient:
-                continue
+        with httpx.Client(
+            timeout=15.0,
+            headers={"Authorization": f"Bearer {api_key}"},
+        ) as client:
+            for row in rows:
+                pid = row["provider_message_id"]
+                try:
+                    resp = client.get(f"https://api.resend.com/emails/{pid}")
+                    if resp.status_code == 404:
+                        scanned += 1
+                        time.sleep(PER_REQUEST_SLEEP_S)
+                        continue
+                    resp.raise_for_status()
+                    em = resp.json()
+                except Exception as e:
+                    fetch_errors += 1
+                    self.log.debug(
+                        "engagement_tracker.fetch_failed",
+                        pid=pid, err=str(e),
+                    )
+                    time.sleep(PER_REQUEST_SLEEP_S)
+                    continue
 
-            last_event = (em.get("last_event") or "").lower()
+                scanned += 1
+                last_event = (em.get("last_event") or "").lower()
 
-            if last_event == "opened":
-                res = db.execute(
-                    """
-                    UPDATE outreach_sent AS s
-                       SET opened_at = COALESCE(s.opened_at, NOW())
-                      FROM targets t
-                     WHERE s.target_id = t.id
-                       AND s.opened_at IS NULL
-                       AND s.sent_at > NOW() - make_interval(days => %s)
-                       AND lower(t.email) = %s
-                    """,
-                    (MATCH_SENT_WITHIN_DAYS, recipient),
-                )
-                if res and getattr(res, "rowcount", 0) > 0:
-                    new_opens += res.rowcount
-            elif last_event == "clicked":
-                res = db.execute(
-                    """
-                    UPDATE outreach_sent AS s
-                       SET opened_at  = COALESCE(s.opened_at, NOW()),
-                           clicked_at = COALESCE(s.clicked_at, NOW())
-                      FROM targets t
-                     WHERE s.target_id = t.id
-                       AND s.clicked_at IS NULL
-                       AND s.sent_at > NOW() - make_interval(days => %s)
-                       AND lower(t.email) = %s
-                    """,
-                    (MATCH_SENT_WITHIN_DAYS, recipient),
-                )
-                if res and getattr(res, "rowcount", 0) > 0:
-                    new_clicks += res.rowcount
-            elif last_event == "bounced":
-                res = db.execute(
-                    """
-                    UPDATE outreach_sent AS s
-                       SET bounced = TRUE
-                      FROM targets t
-                     WHERE s.target_id = t.id
-                       AND (s.bounced IS NULL OR s.bounced = FALSE)
-                       AND s.sent_at > NOW() - make_interval(days => %s)
-                       AND lower(t.email) = %s
-                    """,
-                    (MATCH_SENT_WITHIN_DAYS, recipient),
-                )
-                if res and getattr(res, "rowcount", 0) > 0:
-                    new_bounces += res.rowcount
+                if last_event in ("opened", "clicked") and row["opened_at"] is None:
+                    r = db.execute(
+                        "UPDATE outreach_sent SET opened_at = NOW() "
+                        "WHERE id = %s AND opened_at IS NULL",
+                        (row["id"],),
+                    )
+                    if r and getattr(r, "rowcount", 0) > 0:
+                        new_opens += r.rowcount
+
+                if last_event == "clicked" and row["clicked_at"] is None:
+                    r = db.execute(
+                        "UPDATE outreach_sent SET clicked_at = NOW() "
+                        "WHERE id = %s AND clicked_at IS NULL",
+                        (row["id"],),
+                    )
+                    if r and getattr(r, "rowcount", 0) > 0:
+                        new_clicks += r.rowcount
+
+                if last_event == "bounced" and not row["bounced"]:
+                    r = db.execute(
+                        "UPDATE outreach_sent SET bounced = TRUE WHERE id = %s",
+                        (row["id"],),
+                    )
+                    if r and getattr(r, "rowcount", 0) > 0:
+                        new_bounces += r.rowcount
+
+                time.sleep(PER_REQUEST_SLEEP_S)
 
         summary = {
-            "scanned_resend_emails": scanned,
+            "checked_sends": scanned,
+            "candidate_rows": len(rows),
             "new_opens": new_opens,
             "new_clicks": new_clicks,
             "new_bounces": new_bounces,
+            "fetch_errors": fetch_errors,
         }
 
         if new_opens or new_clicks or new_bounces:
