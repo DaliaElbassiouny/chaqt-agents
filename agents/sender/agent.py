@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import html
 import json
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -18,8 +19,13 @@ from shared.claude import ClaudeResult
 from shared.config import get_config
 
 
-# Upper bound per invocation — we spread sends to avoid spam filter patterns
 MAX_PER_RUN = 50
+
+# URLs in email bodies must be wrapped in <a> tags for Resend to track clicks.
+# A plain-text URL bypasses Resend's click rewriter entirely, so clicks on
+# it never register. This regex detects them so the HTML builder can wrap
+# them.
+_URL_RE = re.compile(r'https?://[^\s<>"\']+')
 
 
 def _approved_drafts(limit: int = MAX_PER_RUN) -> list[dict[str, Any]]:
@@ -48,11 +54,31 @@ def _is_suppressed(email: str) -> bool:
 
 
 def _text_to_html(body: str) -> str:
-    """Minimal text-to-HTML, keeps paragraphs and line breaks and escapes HTML."""
+    """Convert plain text to HTML, wrapping URLs in <a> tags so Resend can
+    rewrite them for click tracking. Plain-text URLs in the HTML body
+    bypass Resend's click tracker, which only rewrites actual <a href>
+    links, so click rate ends up at zero even when recipients click."""
     paragraphs = [p.strip() for p in body.split("\n\n") if p.strip()]
-    rendered = "".join(
-        f"<p>{html.escape(p).replace(chr(10), '<br/>')}</p>" for p in paragraphs
-    )
+    rendered_parts = []
+    for para in paragraphs:
+        urls: list[str] = []
+
+        def _stash(m: re.Match) -> str:
+            urls.append(m.group(0))
+            return f"\x00URL{len(urls) - 1}\x00"
+
+        with_placeholders = _URL_RE.sub(_stash, para)
+        escaped = html.escape(with_placeholders).replace(chr(10), "<br/>")
+        for i, url in enumerate(urls):
+            escaped = escaped.replace(
+                f"\x00URL{i}\x00",
+                f'<a href="{html.escape(url, quote=True)}" '
+                f'style="color:#2a66c9;text-decoration:underline;">'
+                f'{html.escape(url)}</a>',
+            )
+        rendered_parts.append(f"<p>{escaped}</p>")
+
+    rendered = "".join(rendered_parts)
     unsub = (
         "<hr style='border:none;border-top:1px solid #ddd;margin:24px 0;'/>"
         "<p style='font-size:12px;color:#888;'>"
@@ -60,7 +86,10 @@ def _text_to_html(body: str) -> str:
         "Reply with 'unsubscribe' and we'll remove you from our list immediately."
         "</p>"
     )
-    return f"<html><body style='font-family:system-ui,sans-serif;font-size:15px;line-height:1.5;color:#1a1a1a;'>{rendered}{unsub}</body></html>"
+    return (
+        f"<html><body style='font-family:system-ui,sans-serif;font-size:15px;"
+        f"line-height:1.5;color:#1a1a1a;'>{rendered}{unsub}</body></html>"
+    )
 
 
 class SenderAgent(Agent):
@@ -128,7 +157,6 @@ class SenderAgent(Agent):
             evidence={"source": "sender"},
         )
 
-        # No LLM call — return a zero-cost placeholder result.
         return ClaudeResult(
             text=json.dumps({"sent": sent, "failed": failed}),
             input_tokens=0,
